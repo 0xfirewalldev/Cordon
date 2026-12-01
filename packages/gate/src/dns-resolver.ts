@@ -31,9 +31,12 @@ const MAX_HOST_LENGTH = 253;
 const NO_RECORDS = new Set(['ENODATA', 'ENOTFOUND']);
 
 function errorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
+  if (typeof error !== 'object' || error === null || !('code' in error))
+    return undefined;
   const code = (error as { code?: unknown }).code;
-  return typeof code === 'string' && /^[A-Z_]{1,32}$/.test(code) ? code : undefined;
+  return typeof code === 'string' && /^[A-Z_]{1,32}$/.test(code)
+    ? code
+    : undefined;
 }
 
 const isNoRecords = (error: unknown): boolean => {
@@ -44,7 +47,9 @@ const isNoRecords = (error: unknown): boolean => {
 /** Fixed message plus the short error code. Never the underlying message or the host. */
 const lookupFailed = (error: unknown): Error => {
   const code = errorCode(error);
-  return new Error(code === undefined ? 'DNS lookup failed' : `DNS lookup failed: ${code}`);
+  return new Error(
+    code === undefined ? 'DNS lookup failed' : `DNS lookup failed: ${code}`
+  );
 };
 
 /** DNS names are case-insensitive, and servers may return a trailing dot. */
@@ -55,7 +60,7 @@ function canonical(name: string): string {
 
 /** The node:dns backend (c-ares), which, unlike dns.lookup, exposes CNAME records. */
 export function createDnsBackend(
-  options: Pick<DnsResolverOptions, 'servers' | 'timeoutMs'> = {},
+  options: Pick<DnsResolverOptions, 'servers' | 'timeoutMs'> = {}
 ): DnsBackend {
   const timeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (!Number.isInteger(timeout) || timeout <= 0) {
@@ -63,13 +68,14 @@ export function createDnsBackend(
   }
   const resolver = new NodeResolver({ timeout, tries: 2 });
   if (options.servers !== undefined) {
-    if (options.servers.length === 0) throw new RangeError('servers must not be empty');
+    if (options.servers.length === 0)
+      throw new RangeError('servers must not be empty');
     resolver.setServers([...options.servers]); // throws on a malformed address
   }
   return {
-    resolveCname: (host) => resolver.resolveCname(host),
-    resolve4: (host) => resolver.resolve4(host),
-    resolve6: (host) => resolver.resolve6(host),
+    resolveCname: host => resolver.resolveCname(host),
+    resolve4: host => resolver.resolve4(host),
+    resolve6: host => resolver.resolve6(host),
   };
 }
 
@@ -92,14 +98,18 @@ export function createDnsBackend(
  *
  * Call it only with a normalized hostname (the gate guarantees this).
  */
-export function createDnsResolver(
-  options: DnsResolverOptions = {},
-): { resolve(host: string): Promise<DnsAnswer> } {
+export function createDnsResolver(options: DnsResolverOptions = {}): {
+  resolve(host: string): Promise<DnsAnswer>;
+} {
   const backend = options.backend ?? createDnsBackend(options);
 
   return {
     async resolve(host: string): Promise<DnsAnswer> {
-      if (typeof host !== 'string' || host.length === 0 || host.length > MAX_HOST_LENGTH) {
+      if (
+        typeof host !== 'string' ||
+        host.length === 0 ||
+        host.length > MAX_HOST_LENGTH
+      ) {
         throw new Error('Invalid host');
       }
 
@@ -117,11 +127,13 @@ export function createDnsResolver(
           throw lookupFailed(error);
         }
         if (targets.length === 0) break;
-        if (targets.length > 1) throw new Error('DNS lookup failed: multiple CNAME records');
+        if (targets.length > 1)
+          throw new Error('DNS lookup failed: multiple CNAME records');
 
         const next = canonical(targets[0]!);
         if (seen.has(next)) throw new Error('DNS lookup failed: CNAME loop');
-        if (cnames.length >= MAX_CNAME_HOPS) throw new Error('DNS lookup failed: CNAME chain too long');
+        if (cnames.length >= MAX_CNAME_HOPS)
+          throw new Error('DNS lookup failed: CNAME chain too long');
         seen.add(next);
         cnames.push(next);
         current = next;
