@@ -1,6 +1,6 @@
-# ScopeGuard
+# Cordon
 
-**ScopeGuard** is a fail-closed security engagement platform for authorizing, executing, and auditing security tooling against explicit target scopes.
+**Cordon** is a fail-closed security engagement platform for authorizing, executing, and auditing security tooling against explicit target scopes.
 
 It is designed around a single core guarantee: **no security tool can connect to an out-of-scope target—even via DNS rebinding, URL parser differentials, unapproved scope changes, or direct socket bypasses—and every decision and connection attempt is recorded in a tamper-evident audit log.**
 
