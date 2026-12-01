@@ -20,7 +20,11 @@ export type {
   PinnedResponse,
 } from './pinned-client';
 
-export { buildSandboxEnv, spawnSandboxedProcess } from './sandbox';
+export {
+  buildSandboxEnv,
+  createNetnsWrapCommand,
+  spawnSandboxedProcess,
+} from './sandbox';
 export type {
   SandboxedProcessOptions,
   SandboxedProcessResult,

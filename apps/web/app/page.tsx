@@ -1,13 +1,5 @@
-
+import { ScopeGuardDashboard } from '@/components/ScopeGuardDashboard';
 
 export default function Home() {
-
-  //const root = main();
-
-  return (
-    <div>
-      Ping check
-    </div>
-
-  );
+  return <ScopeGuardDashboard />;
 }

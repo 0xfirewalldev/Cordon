@@ -10,7 +10,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@scope-guard/audit": "*",
+    "@scope-guard/db": "*",
+    "@scope-guard/egress-proxy": "*",
+    "@scope-guard/gate": "*",
+    "@scope-guard/report": "*",
+    "@scope-guard/runner": "*",
+    "@scope-guard/schemas": "*",
     "@scope-guard/scope": "*",
+    "@scope-guard/tools": "*",
     "next": "16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

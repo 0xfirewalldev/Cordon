@@ -1,0 +1,17 @@
+{
+  "name": "@scope-guard/tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@scope-guard/runner": "*",
+    "@scope-guard/scope": "*"
+  }
+}

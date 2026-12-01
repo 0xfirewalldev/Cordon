@@ -1,5 +1,19 @@
 import { spawn } from 'node:child_process';
 
+/**
+ * Wraps a command in an isolated Linux network namespace via `unshare`
+ * (`--user --map-root-user --net`), removing all external interfaces and routes.
+ */
+export function createNetnsWrapCommand(): (
+  command: string,
+  args: readonly string[]
+) => { readonly command: string; readonly args: readonly string[] } {
+  return (command, args) => ({
+    command: 'unshare',
+    args: ['--user', '--map-root-user', '--net', '--', command, ...args],
+  });
+}
+
 export interface SandboxEnvOptions {
   readonly proxyUrl: string;
   readonly brokerUrl: string;
@@ -75,7 +89,7 @@ export function spawnSandboxedProcess(
   return new Promise((resolve, reject) => {
     const child = spawn(wrapped.command, [...wrapped.args], {
       cwd: options.cwd,
-      env: { ...options.env },
+      env: { ...options.env } as NodeJS.ProcessEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
