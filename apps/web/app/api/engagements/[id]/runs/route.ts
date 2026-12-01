@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { executeRun } from '@scope-guard/runner';
 import { StartRunInput } from '@scope-guard/schemas';
-import { compileScope } from '@scope-guard/scope';
+import { compileScope, parseTarget } from '@scope-guard/scope';
 import { getTool, type ToolOutput } from '@scope-guard/tools';
 import { getRuntime } from '@/lib/runtime';
 
@@ -36,6 +36,46 @@ export async function POST(
   if (!tool) {
     return NextResponse.json(
       { error: `Unknown tool: ${parsed.data.tool}` },
+      { status: 400 }
+    );
+  }
+
+  const parsedTarget = parseTarget(parsed.data.target);
+  if (!parsedTarget.ok) {
+    return NextResponse.json(
+      { error: `Invalid target format: ${parsed.data.target}` },
+      { status: 400 }
+    );
+  }
+
+  if (tool.id === 'http-probe' || tool.id === 'http-head') {
+    let url: URL;
+    try {
+      url = new URL(parsed.data.target);
+    } catch {
+      return NextResponse.json(
+        {
+          error: `${tool.id} requires a full http:// or https:// URL (e.g. https://example.com/)`,
+        },
+        { status: 400 }
+      );
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return NextResponse.json(
+        { error: `${tool.id} only supports http:// and https:// URLs` },
+        { status: 400 }
+      );
+    }
+  } else if (
+    tool.id === 'port-check' &&
+    parsedTarget.target.port === undefined &&
+    parsedTarget.target.url === undefined
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'port-check requires a host:port, ip:port, or URL target (e.g. example.com:443)',
+      },
       { status: 400 }
     );
   }

@@ -1,4 +1,4 @@
-# ScopeGuard Sandbox Infrastructure
+# Cordon Sandbox Infrastructure
 
 This directory contains OS- and container-level network isolation primitives
 that make the pinned IPs from `@scope-guard/gate` and `@scope-guard/egress-proxy`

@@ -74,6 +74,13 @@ interface EngagementDetail {
   connectionLogs: ConnectionLogItem[];
 }
 
+interface DraftRule {
+  id: string;
+  effect: 'include' | 'exclude';
+  targetType: 'domain' | 'wildcard' | 'ip' | 'cidr';
+  pattern: string;
+}
+
 export function ScopeGuardDashboard() {
   const [actorId, setActorId] = useState<'alice' | 'bob'>('alice');
   const [engagements, setEngagements] = useState<Engagement[]>([]);
@@ -86,10 +93,14 @@ export function ScopeGuardDashboard() {
   // Forms
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const [ruleEffect, setRuleEffect] = useState<'include' | 'exclude'>(
+    'include'
+  );
   const [ruleType, setRuleType] = useState<'domain' | 'wildcard' | 'ip' | 'cidr'>(
     'domain'
   );
   const [rulePattern, setRulePattern] = useState('example.com');
+  const [draftRules, setDraftRules] = useState<DraftRule[]>([]);
   const [toolId, setToolId] = useState<'http-probe' | 'http-head' | 'port-check'>(
     'http-probe'
   );
@@ -114,16 +125,40 @@ export function ScopeGuardDashboard() {
   }, []);
 
   useEffect(() => {
-    void loadEngagements();
-  }, [loadEngagements]);
+    let ignore = false;
+    fetch('/api/engagements')
+      .then((res) => res.json())
+      .then((data) => {
+        if (ignore) return;
+        const list = data.engagements ?? [];
+        setEngagements(list);
+        setSelectedId((prev) => prev ?? (list[0]?.id ?? null));
+      })
+      .catch(() => {
+        /* handled by user actions */
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   useEffect(() => {
-    if (selectedId) {
-      void loadDetail(selectedId);
-    } else {
-      setDetail(null);
-    }
-  }, [selectedId, loadDetail]);
+    if (!selectedId) return;
+    let ignore = false;
+    fetch(`/api/engagements/${selectedId}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!ignore && data) {
+          setDetail(data);
+        }
+      })
+      .catch(() => {
+        /* handled by user actions */
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [selectedId]);
 
   async function handleCreateEngagement(e: React.FormEvent) {
     e.preventDefault();
@@ -245,7 +280,7 @@ export function ScopeGuardDashboard() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       <header className="border-b border-zinc-800 px-6 py-4 flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">ScopeGuard</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Cordon</h1>
           <p className="text-xs text-zinc-400">
             Fail-closed scope gating, pinned-IP egress proxy &amp; hash-chained
             audit log
@@ -410,7 +445,15 @@ export function ScopeGuardDashboard() {
                         type="text"
                         value={rulePattern}
                         onChange={(e) => setRulePattern(e.target.value)}
-                        placeholder="example.com"
+                        placeholder={
+                          ruleType === 'domain'
+                            ? 'example.com'
+                            : ruleType === 'wildcard'
+                              ? '*.example.com'
+                              : ruleType === 'ip'
+                                ? '192.0.2.1'
+                                : '192.0.2.0/24'
+                        }
                         className="bg-zinc-950 border border-zinc-700 rounded px-2.5 py-1.5 text-sm font-mono"
                       />
                       <button
@@ -421,6 +464,19 @@ export function ScopeGuardDashboard() {
                         Add Scope
                       </button>
                     </div>
+                    {(ruleType === 'domain' || ruleType === 'wildcard') && (
+                      <p className="text-xs text-zinc-400">
+                        Active tools resolve domains via DNS and also check
+                        every resolved IP. Add an{' '}
+                        <code className="text-zinc-300">ip</code> or{' '}
+                        <code className="text-zinc-300">cidr</code> include rule
+                        for the target&apos;s IP(s) to avoid{' '}
+                        <code className="text-zinc-300">
+                          RESOLVED_IP_OUT_OF_SCOPE
+                        </code>
+                        .
+                      </p>
+                    )}
                   </form>
 
                   <div className="space-y-3">
@@ -500,7 +556,11 @@ export function ScopeGuardDashboard() {
                         type="text"
                         value={runTarget}
                         onChange={(e) => setRunTarget(e.target.value)}
-                        placeholder="https://example.com/"
+                        placeholder={
+                          toolId === 'port-check'
+                            ? 'example.com:443'
+                            : 'https://example.com/'
+                        }
                         className="bg-zinc-950 border border-zinc-700 rounded px-2.5 py-1.5 text-sm font-mono"
                       />
                       <button
@@ -511,6 +571,11 @@ export function ScopeGuardDashboard() {
                         Run Tool
                       </button>
                     </div>
+                    <p className="text-xs text-zinc-400">
+                      {toolId === 'port-check'
+                        ? 'Enter host:port, ip:port, or a URL (e.g. example.com:443 or 192.0.2.1:80).'
+                        : 'Requires a full http:// or https:// URL (e.g. https://example.com/ or http://192.0.2.1/).'}
+                    </p>
                   </form>
 
                   <div className="space-y-3">
@@ -532,6 +597,16 @@ export function ScopeGuardDashboard() {
                           <pre className="text-xs bg-zinc-950 p-3 rounded overflow-x-auto text-zinc-300 font-mono">
                             {run.outputText}
                           </pre>
+                        )}
+                        {run.outputText?.includes(
+                          'RESOLVED_IP_OUT_OF_SCOPE'
+                        ) && (
+                          <p className="text-xs text-amber-300">
+                            Tip: RESOLVED_IP_OUT_OF_SCOPE means the domain
+                            resolved to an IP not covered by an{' '}
+                            <code>ip</code> or <code>cidr</code> include rule in
+                            the active scope.
+                          </p>
                         )}
                       </div>
                     ))}
