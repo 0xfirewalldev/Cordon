@@ -3,8 +3,8 @@ import { createAuditApprovals } from '../approvals';
 import { createDnsResolver } from '../dns-resolver';
 import { createGate } from '../gate';
 import { ENG, NOW, WORKER, approve, makeScope, newLog } from './helpers';
-import { startFakeDns } from './fake-dns.test';
-import type { Zone } from './fake-dns.test';
+import { startFakeDns } from './fake-dns';
+import type { Zone } from './fake-dns';
 
 // The real node:dns resolver talking to a local UDP server: no internet needed.
 const zone: Zone = {
