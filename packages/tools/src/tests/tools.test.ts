@@ -100,7 +100,11 @@ describe('@scope-guard/tools', () => {
 
   it('executes http-probe and port-check through executeRun', async () => {
     const server = http.createServer((_req, res) => {
-      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.writeHead(200, {
+        'content-type': 'text/plain',
+        'set-cookie': 'session=super-secret-cookie; HttpOnly',
+        authorization: 'Bearer secret-token',
+      });
       res.end('hello-from-target');
     });
     await new Promise<void>(resolve =>
@@ -121,6 +125,7 @@ describe('@scope-guard/tools', () => {
       scope,
       gate,
       audit,
+      allowDeniedRanges: true,
       task: {
         kind: 'callback',
         run: ctx =>
@@ -130,6 +135,10 @@ describe('@scope-guard/tools', () => {
     expect(probeRun.status).toBe('succeeded');
     expect(probeRun.callbackResult?.ok).toBe(true);
     expect(probeRun.callbackResult?.data.bodyPreview).toBe('hello-from-target');
+    const headers = probeRun.callbackResult?.data.headers as Record<string, unknown>;
+    expect(headers['content-type']).toBe('text/plain');
+    expect(headers['set-cookie']).toBe('[REDACTED]');
+    expect(headers['authorization']).toBe('[REDACTED]');
 
     const portTool = getTool('port-check')!;
     const portRun = await executeRun({
@@ -141,6 +150,7 @@ describe('@scope-guard/tools', () => {
       scope,
       gate,
       audit,
+      allowDeniedRanges: true,
       task: {
         kind: 'callback',
         run: ctx => portTool.execute(ctx, `app.example.test:${port}`),

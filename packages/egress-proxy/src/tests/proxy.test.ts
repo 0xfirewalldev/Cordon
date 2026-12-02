@@ -145,6 +145,7 @@ describe('egress-proxy', () => {
     const proxy = trackProxy(
       await startEgressProxy({
         runId: 'run-1',
+        allowDeniedRanges: true,
         now: () => tick++,
         onConnection: e => events.push(e),
       })
@@ -199,6 +200,7 @@ describe('egress-proxy', () => {
 
     const proxy = trackProxy(
       await startEgressProxy({
+        allowDeniedRanges: true,
         allowlist: [`127.0.0.1:${target.port}`],
       })
     );
@@ -235,6 +237,7 @@ describe('egress-proxy', () => {
 
     const proxy = trackProxy(
       await startEgressProxy({
+        allowDeniedRanges: true,
         allowlist: [{ ip: '127.0.0.1', port: echo.port }],
       })
     );
@@ -270,6 +273,7 @@ describe('egress-proxy', () => {
 
     const proxy = trackProxy(
       await startEgressProxy({
+        allowDeniedRanges: true,
         allowlist: [`127.0.0.1:${target.port}`],
       })
     );
@@ -303,6 +307,7 @@ describe('egress-proxy', () => {
 
     const proxy = trackProxy(
       await startEgressProxy({
+        allowDeniedRanges: true,
         allowlist: [`127.0.0.1:${targetA.port}`],
       })
     );
@@ -323,7 +328,7 @@ describe('egress-proxy', () => {
     const target = await startTestHttpServer();
     cleanups.push(() => target.close());
 
-    const proxy = trackProxy(await startEgressProxy());
+    const proxy = trackProxy(await startEgressProxy({ allowDeniedRanges: true }));
 
     const first = await sendHttpViaProxy(proxy.address!.port, {
       targetUrl: `http://127.0.0.1:${target.port}/1`,
@@ -351,6 +356,7 @@ describe('egress-proxy', () => {
 
     const proxy = trackProxy(
       await startEgressProxy({
+        allowDeniedRanges: true,
         allowlist: [`127.0.0.1:${closedPort}`],
       })
     );
@@ -386,7 +392,7 @@ describe('egress-proxy', () => {
   });
 
   it('rejects relative HTTP paths and non-http schemes', async () => {
-    const proxy = trackProxy(await startEgressProxy());
+    const proxy = trackProxy(await startEgressProxy({ allowDeniedRanges: true }));
 
     const rel = await sendHttpViaProxy(proxy.address!.port, {
       targetUrl: '/healthz',
@@ -402,5 +408,70 @@ describe('egress-proxy', () => {
       'INVALID_TARGET',
       'UNSUPPORTED_PROTOCOL',
     ]);
+  });
+
+  it('enforces non-overridable default denylist for loopback, link-local, multicast, and NAT64', async () => {
+    const proxy = trackProxy(
+      await startEgressProxy({
+        allowlist: [
+          '127.0.0.1:80',
+          '169.254.169.254:80',
+          '224.0.0.1:80',
+          '[::1]:80',
+          '[fe80::1]:80',
+          '[64:ff9b::102:304]:80',
+        ],
+      })
+    );
+
+    for (const target of [
+      '127.0.0.1:80',
+      '169.254.169.254:80',
+      '224.0.0.1:80',
+      '[::1]:80',
+      '[fe80::1]:80',
+      '[64:ff9b::102:304]:80',
+    ]) {
+      const res = await sendConnectViaProxy(proxy.address!.port, target);
+      expect(res.statusCode).toBe(403);
+      res.socket.destroy();
+    }
+
+    expect(proxy.getLogs().every(l => l.reason === 'DENIED_BY_POLICY')).toBe(
+      true
+    );
+  });
+
+  it('requires Proxy-Authorization when authToken is configured', async () => {
+    const target = await startTestHttpServer();
+    cleanups.push(() => target.close());
+
+    const proxy = trackProxy(
+      await startEgressProxy({
+        authToken: 'secret-proxy-token',
+        allowDeniedRanges: true,
+        allowlist: [`127.0.0.1:${target.port}`],
+      })
+    );
+
+    const unauthedConnect = await sendConnectViaProxy(
+      proxy.address!.port,
+      `127.0.0.1:${target.port}`
+    );
+    expect(unauthedConnect.statusCode).toBe(407);
+    unauthedConnect.socket.destroy();
+
+    const unauthedHttp = await sendHttpViaProxy(proxy.address!.port, {
+      targetUrl: `http://127.0.0.1:${target.port}/test`,
+    });
+    expect(unauthedHttp.statusCode).toBe(407);
+
+    const authedHttp = await sendHttpViaProxy(proxy.address!.port, {
+      targetUrl: `http://127.0.0.1:${target.port}/test`,
+      headers: {
+        'proxy-authorization': 'Bearer secret-proxy-token',
+      },
+    });
+    expect(authedHttp.statusCode).toBe(200);
   });
 });

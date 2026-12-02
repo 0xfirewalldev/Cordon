@@ -12,6 +12,7 @@ export interface ReportInput {
   readonly auditRecords: readonly AuditRecord[];
   readonly runs: readonly StoredRun[];
   readonly connectionLogs: readonly ConnectionLogEntry[];
+  readonly expectedHeadSeq?: number | null;
   readonly generatedAt?: number;
 }
 
@@ -53,6 +54,39 @@ export function generateEngagementReport(input: ReportInput): EngagementReport {
     engagementId: input.engagement.id,
   });
 
+  const expectedCount =
+    input.expectedHeadSeq === undefined
+      ? undefined
+      : input.expectedHeadSeq === null
+        ? 0
+        : input.expectedHeadSeq + 1;
+
+  const countMismatch =
+    expectedCount !== undefined &&
+    chain.ok &&
+    chain.count !== expectedCount;
+
+  const auditChain = !chain.ok
+    ? {
+        valid: false,
+        recordCount: input.auditRecords.length,
+        errorCode: chain.code,
+        errorMessage: chain.message,
+      }
+    : countMismatch
+      ? {
+          valid: false,
+          recordCount: chain.count,
+          ...(chain.headHash !== null ? { headHash: chain.headHash } : {}),
+          errorCode: 'COUNT_MISMATCH',
+          errorMessage: `Verified audit record count (${chain.count}) does not match head seq + 1 (${expectedCount})`,
+        }
+      : {
+          valid: true,
+          recordCount: chain.count,
+          ...(chain.headHash !== null ? { headHash: chain.headHash } : {}),
+        };
+
   let decisionsTotal = 0;
   let decisionsAllowed = 0;
   let decisionsDenied = 0;
@@ -87,18 +121,7 @@ export function generateEngagementReport(input: ReportInput): EngagementReport {
   return {
     generatedAt: input.generatedAt ?? Date.now(),
     engagement: input.engagement,
-    auditChain: chain.ok
-      ? {
-          valid: true,
-          recordCount: chain.count,
-          ...(chain.headHash !== null ? { headHash: chain.headHash } : {}),
-        }
-      : {
-          valid: false,
-          recordCount: input.auditRecords.length,
-          errorCode: chain.code,
-          errorMessage: chain.message,
-        },
+    auditChain,
     scopeVersionCount: input.scopeVersions.length,
     decisions: {
       total: decisionsTotal,
@@ -123,16 +146,26 @@ export function generateEngagementReport(input: ReportInput): EngagementReport {
   };
 }
 
+function escapeMarkdownText(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/([\\`[\]()<>])/g, '\\$1');
+}
+
+function escapeMarkdownCode(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/`/g, "'");
+}
+
 export function formatReportMarkdown(report: EngagementReport): string {
   const lines: string[] = [
-    `# ScopeGuard Engagement Report: ${report.engagement.name}`,
+    `# ScopeGuard Engagement Report: ${escapeMarkdownText(report.engagement.name)}`,
     '',
-    `- **Engagement ID**: \`${report.engagement.id}\``,
+    `- **Engagement ID**: \`${escapeMarkdownCode(report.engagement.id)}\``,
     `- **Status**: ${report.engagement.status}`,
     `- **Generated At**: ${new Date(report.generatedAt).toISOString()}`,
     `- **Audit Chain**: ${report.auditChain.valid ? 'VALID' : `INVALID (${report.auditChain.errorCode})`} (${report.auditChain.recordCount} records)`,
     ...(report.auditChain.headHash
-      ? [`- **Chain Head Hash**: \`${report.auditChain.headHash}\``]
+      ? [`- **Chain Head Hash**: \`${escapeMarkdownCode(report.auditChain.headHash)}\``]
       : []),
     '',
     '## Summary',
@@ -150,7 +183,7 @@ export function formatReportMarkdown(report: EngagementReport): string {
     lines.push('## Runs', '');
     for (const run of report.runs.items) {
       lines.push(
-        `- \`${run.id}\` — **${run.tool}** (${run.toolClass}) -> \`${run.target}\` [${run.status}]`
+        `- \`${escapeMarkdownCode(run.id)}\` — **${escapeMarkdownText(run.tool)}** (${run.toolClass}) -> \`${escapeMarkdownCode(run.target)}\` [${run.status}]`
       );
     }
     lines.push('');
@@ -162,7 +195,7 @@ export function formatReportMarkdown(report: EngagementReport): string {
       const dest =
         c.ip !== null && c.port !== null ? `${c.ip}:${c.port}` : c.rawTarget;
       lines.push(
-        `- [${c.allowed ? 'ALLOW' : 'DENY'}] \`${c.method}\` \`${dest}\` (${c.reason}, HTTP ${c.statusCode})`
+        `- [${c.allowed ? 'ALLOW' : 'DENY'}] \`${escapeMarkdownCode(c.method)}\` \`${escapeMarkdownCode(dest)}\` (${c.reason}, HTTP ${c.statusCode})`
       );
     }
     lines.push('');

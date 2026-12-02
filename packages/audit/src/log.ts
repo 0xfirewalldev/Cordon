@@ -47,6 +47,10 @@ export interface AuditLog {
     engagementId: string,
     options?: ListOptions,
   ): Promise<readonly AuditRecord[]>;
+  listAll(
+    engagementId: string,
+    pageSize?: number,
+  ): Promise<readonly AuditRecord[]>;
   verify(
     engagementId: string,
     options?: VerifyLogOptions,
@@ -208,6 +212,28 @@ export function createAuditLog(options: AuditLogOptions): AuditLog {
         }
         return parsed.data;
       });
+    },
+
+    async listAll(
+      engagementId: string,
+      pageSize = DEFAULT_PAGE_SIZE,
+    ): Promise<readonly AuditRecord[]> {
+      if (!Number.isInteger(pageSize) || pageSize <= 0) {
+        throw new RangeError('pageSize must be a positive integer');
+      }
+      const all: AuditRecord[] = [];
+      let fromSeq = 0;
+      for (;;) {
+        const page = await this.list(engagementId, {
+          fromSeq,
+          limit: pageSize,
+        });
+        if (page.length === 0) break;
+        all.push(...page);
+        if (page.length < pageSize) break;
+        fromSeq = page[page.length - 1]!.seq + 1;
+      }
+      return all;
     },
 
     async verify(

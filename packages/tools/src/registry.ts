@@ -20,6 +20,25 @@ export interface ToolDefinition {
 }
 
 const MAX_PREVIEW_BYTES = 1024;
+const SENSITIVE_RESPONSE_HEADERS = new Set([
+  'set-cookie',
+  'authorization',
+  'proxy-authorization',
+]);
+
+export function redactResponseHeaders(
+  headers: http.IncomingHttpHeaders
+): Record<string, string | string[] | undefined> {
+  const sanitized: Record<string, string | string[] | undefined> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase())) {
+      sanitized[key] = '[REDACTED]';
+    } else {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
 
 async function runHttpMethod(
   ctx: RunCallbackContext,
@@ -43,7 +62,7 @@ async function runHttpMethod(
       host: res.host,
       port: res.port,
       durationMs,
-      headers: res.headers,
+      headers: redactResponseHeaders(res.headers),
       bodyPreview: preview,
     },
   };
@@ -92,7 +111,11 @@ export const portCheckTool: ToolDefinition = {
         port: Number(proxyUrl.port),
         method: 'CONNECT',
         path: authority,
+        headers: {
+          'proxy-authorization': `Bearer ${ctx.proxyToken}`,
+        },
         timeout: 5000,
+        signal: ctx.signal,
       });
       req.on('connect', (res, socket) => {
         socket.destroy();

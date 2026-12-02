@@ -89,4 +89,71 @@ describe('@scope-guard/report', () => {
     expect(md).toContain('**Audit Chain**: VALID (2 records)');
     expect(md).toContain('93.184.216.34:443');
   });
+
+  it('escapes markdown injection in engagement name, run target, and rawTarget, and flags head count mismatch', async () => {
+    let tick = NOW;
+    const audit = createAuditLog({
+      store: createMemoryStore(),
+      now: () => tick++,
+    });
+    await audit.append({
+      engagementId: 'eng-esc',
+      actor: ALICE,
+      type: 'engagement_status_changed',
+      payload: { from: 'draft', to: 'active' },
+    });
+    const records = await audit.list('eng-esc');
+
+    const report = generateEngagementReport({
+      generatedAt: NOW + 100,
+      engagement: {
+        id: 'eng-esc',
+        name: 'Evil [link](https://evil.example)\n# Injected `code`',
+        description: '',
+        status: 'active',
+        createdAt: NOW,
+        updatedAt: NOW,
+        createdBy: ALICE,
+      },
+      scopeVersions: [],
+      auditRecords: records,
+      expectedHeadSeq: 5, // mismatch: 1 record vs expected 6
+      runs: [
+        {
+          id: 'run-1',
+          engagementId: 'eng-esc',
+          tool: 'http-probe',
+          toolClass: 'active-light',
+          target: 'https://example.com/`injected`\n[bad](http://x)',
+          scopeVersionId: 'sv-1',
+          scopeVersionHash: 'a'.repeat(64),
+          status: 'succeeded',
+          startedAt: NOW,
+        },
+      ],
+      connectionLogs: [
+        {
+          seq: 0,
+          timestamp: NOW,
+          protocol: 'http',
+          method: 'GET',
+          rawTarget: 'http://evil/`test`\nline2',
+          ip: null,
+          port: null,
+          allowed: false,
+          reason: 'INVALID_TARGET',
+          statusCode: 400,
+        },
+      ],
+    });
+
+    expect(report.auditChain.valid).toBe(false);
+    expect(report.auditChain.errorCode).toBe('COUNT_MISMATCH');
+
+    const md = formatReportMarkdown(report);
+    expect(md).not.toContain('\n# Injected');
+    expect(md).toContain('\\[link\\]\\(https://evil.example\\)');
+    expect(md).toContain("https://example.com/'injected' [bad](http://x)");
+    expect(md).toContain("http://evil/'test' line2");
+  });
 });

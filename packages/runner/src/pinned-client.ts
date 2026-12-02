@@ -21,6 +21,8 @@ export interface PinnedRequestOptions {
   readonly headers?: Record<string, string>;
   readonly body?: string | Buffer;
   readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface PinnedResponse {
@@ -36,6 +38,10 @@ export interface PinnedClientOptions {
   readonly broker: ConnectionBroker;
   /** Proxy URL (e.g. `http://127.0.0.1:54321`). Falls back to `auth.proxyUrl`. */
   readonly proxyUrl?: string;
+  /** Per-run proxy authentication token sent as Proxy-Authorization. */
+  readonly proxyToken?: string;
+  /** Default maximum response body bytes (defaults to 1 MiB). */
+  readonly maxResponseBytes?: number;
   /** Optional TLS overrides (e.g. custom `ca` for test servers). */
   readonly tlsOptions?: Pick<
     TlsConnectionOptions,
@@ -73,29 +79,54 @@ function parseProxyEndpoint(proxyUrl: string): { host: string; port: number } {
   return { host, port };
 }
 
-function readHttpResponse(res: http.IncomingMessage): Promise<{
+const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
+
+function readHttpResponse(
+  res: http.IncomingMessage,
+  maxBytes: number
+): Promise<{
   statusCode: number;
   headers: http.IncomingHttpHeaders;
   body: Buffer;
 }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    res.on('data', (c: Buffer) => chunks.push(c));
+    let totalBytes = 0;
+    let settled = false;
+    res.on('data', (c: Buffer) => {
+      if (settled) return;
+      totalBytes += c.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        res.destroy();
+        reject(new Error(`Response body exceeded ${maxBytes} byte limit`));
+        return;
+      }
+      chunks.push(c);
+    });
     res.on('end', () => {
+      if (settled) return;
+      settled = true;
       resolve({
         statusCode: res.statusCode ?? 0,
         headers: res.headers,
         body: Buffer.concat(chunks),
       });
     });
-    res.on('error', reject);
+    res.on('error', err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
 function openConnectTunnel(
   proxy: { host: string; port: number },
   authority: string,
-  timeoutMs?: number
+  timeoutMs?: number,
+  proxyToken?: string,
+  signal?: AbortSignal
 ): Promise<import('node:net').Socket> {
   return new Promise((resolve, reject) => {
     const req = http.request({
@@ -103,7 +134,11 @@ function openConnectTunnel(
       port: proxy.port,
       method: 'CONNECT',
       path: authority,
+      ...(proxyToken !== undefined
+        ? { headers: { 'proxy-authorization': `Bearer ${proxyToken}` } }
+        : {}),
       ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
+      ...(signal !== undefined ? { signal } : {}),
     });
     req.on('connect', (res, socket) => {
       if (res.statusCode !== 200) {
@@ -167,6 +202,17 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
         host: hostHeader,
       };
 
+      const maxBytes =
+        reqOpts.maxResponseBytes ??
+        options.maxResponseBytes ??
+        DEFAULT_MAX_RESPONSE_BYTES;
+      const proxyHeaders: Record<string, string> = {
+        ...headers,
+        ...(options.proxyToken !== undefined
+          ? { 'proxy-authorization': `Bearer ${options.proxyToken}` }
+          : {}),
+      };
+
       if (parsedUrl.protocol === 'http:') {
         const res = await new Promise<http.IncomingMessage>(
           (resolve, reject) => {
@@ -176,9 +222,12 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
                 port: proxy.port,
                 method,
                 path: `http://${ipAuthorityHost}:${port}${path}`,
-                headers,
+                headers: proxyHeaders,
                 ...(reqOpts.timeoutMs !== undefined
                   ? { timeout: reqOpts.timeoutMs }
+                  : {}),
+                ...(reqOpts.signal !== undefined
+                  ? { signal: reqOpts.signal }
                   : {}),
               },
               resolve
@@ -194,7 +243,7 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
           }
         );
 
-        const full = await readHttpResponse(res);
+        const full = await readHttpResponse(res, maxBytes);
         return {
           ...full,
           connectedIp: pinnedIp,
@@ -207,7 +256,9 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
       const tunnelSocket = await openConnectTunnel(
         proxy,
         `${ipAuthorityHost}:${port}`,
-        reqOpts.timeoutMs
+        reqOpts.timeoutMs,
+        options.proxyToken,
+        reqOpts.signal
       );
 
       const tlsSocket = await new Promise<tls.TLSSocket>((resolve, reject) => {
@@ -240,6 +291,9 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
                 ...(reqOpts.timeoutMs !== undefined
                   ? { timeout: reqOpts.timeoutMs }
                   : {}),
+                ...(reqOpts.signal !== undefined
+                  ? { signal: reqOpts.signal }
+                  : {}),
               },
               resolve
             );
@@ -254,7 +308,7 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
           }
         );
 
-        const full = await readHttpResponse(res);
+        const full = await readHttpResponse(res, maxBytes);
         return {
           ...full,
           connectedIp: pinnedIp,

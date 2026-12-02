@@ -1,174 +1,295 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { executeRun } from '@scope-guard/runner';
 import { StartRunInput } from '@scope-guard/schemas';
 import { compileScope, parseTarget } from '@scope-guard/scope';
 import { getTool, type ToolOutput } from '@scope-guard/tools';
+import { authenticateRequest, authorizeEngagement } from '@/lib/auth';
+import { guardStateChangingRequest, handleApiError } from '@/lib/http-guard';
+import { acquireRunSlot } from '@/lib/run-manager';
 import { getRuntime } from '@/lib/runtime';
 
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  const rt = getRuntime();
-
-  const engagement = rt.engagements.get(id);
-  if (!engagement) {
-    return NextResponse.json({ error: 'Engagement not found' }, { status: 404 });
-  }
-
-  let body: unknown;
+  let slotRelease: (() => void) | undefined;
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
-  }
+    const blocked = guardStateChangingRequest(req);
+    if (blocked) return blocked;
 
-  const parsed = StartRunInput.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Validation failed', details: parsed.error.flatten() },
-      { status: 400 }
-    );
-  }
+    const auth = authenticateRequest(req);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
 
-  const tool = getTool(parsed.data.tool);
-  if (!tool) {
-    return NextResponse.json(
-      { error: `Unknown tool: ${parsed.data.tool}` },
-      { status: 400 }
-    );
-  }
+    const { id } = await context.params;
+    const rt = getRuntime();
 
-  const parsedTarget = parseTarget(parsed.data.target);
-  if (!parsedTarget.ok) {
-    return NextResponse.json(
-      { error: `Invalid target format: ${parsed.data.target}` },
-      { status: 400 }
-    );
-  }
+    const engagement = rt.engagements.get(id);
+    if (!engagement) {
+      return NextResponse.json(
+        { error: 'Engagement not found' },
+        { status: 404 }
+      );
+    }
 
-  if (tool.id === 'http-probe' || tool.id === 'http-head') {
-    let url: URL;
+    const authz = authorizeEngagement(rt, id, auth.actor, ['tester']);
+    if (!authz.ok) {
+      return NextResponse.json({ error: authz.error }, { status: authz.status });
+    }
+
+    if (engagement.status !== 'active') {
+      return NextResponse.json(
+        { error: `Engagement is ${engagement.status}, must be active` },
+        { status: 409 }
+      );
+    }
+
+    let body: unknown;
     try {
-      url = new URL(parsed.data.target);
+      body = await req.json();
     } catch {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
+    }
+
+    const parsed = StartRunInput.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Validation failed' },
+        { status: 400 }
+      );
+    }
+
+    const tool = getTool(parsed.data.tool);
+    if (!tool) {
+      return NextResponse.json({ error: 'Unknown tool' }, { status: 400 });
+    }
+
+    const parsedTarget = parseTarget(parsed.data.target);
+    if (!parsedTarget.ok) {
+      return NextResponse.json(
+        { error: 'Invalid target format' },
+        { status: 400 }
+      );
+    }
+
+    if (tool.id === 'http-probe' || tool.id === 'http-head') {
+      let url: URL;
+      try {
+        url = new URL(parsed.data.target);
+      } catch {
+        return NextResponse.json(
+          {
+            error: `${tool.id} requires a full http:// or https:// URL`,
+          },
+          { status: 400 }
+        );
+      }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        return NextResponse.json(
+          { error: `${tool.id} only supports http:// and https:// URLs` },
+          { status: 400 }
+        );
+      }
+    } else if (
+      tool.id === 'port-check' &&
+      parsedTarget.target.port === undefined &&
+      parsedTarget.target.url === undefined
+    ) {
       return NextResponse.json(
         {
-          error: `${tool.id} requires a full http:// or https:// URL (e.g. https://example.com/)`,
+          error: 'port-check requires a host:port, ip:port, or URL target',
         },
         { status: 400 }
       );
     }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+
+    const latestApprovedHash = await rt.approvals.latestApprovedHash(id);
+    const scopeVersions = rt.scopes.listByEngagement(id);
+    const activeScope = scopeVersions.find(
+      (sv) => sv.hash === latestApprovedHash
+    );
+    if (!activeScope) {
       return NextResponse.json(
-        { error: `${tool.id} only supports http:// and https:// URLs` },
-        { status: 400 }
+        { error: 'No approved scope version found for engagement' },
+        { status: 409 }
       );
     }
-  } else if (
-    tool.id === 'port-check' &&
-    parsedTarget.target.port === undefined &&
-    parsedTarget.target.url === undefined
-  ) {
-    return NextResponse.json(
-      {
-        error:
-          'port-check requires a host:port, ip:port, or URL target (e.g. example.com:443)',
-      },
-      { status: 400 }
-    );
-  }
 
-  // Find the latest approved scope version for this engagement.
-  const auditRecords = await rt.audit.list(id);
-  let latestApprovedHash: string | null = null;
-  for (const rec of auditRecords) {
-    if (rec.type === 'scope_version_approved') {
-      latestApprovedHash = rec.payload.versionHash;
+    const compiled = compileScope(activeScope.version);
+    if (!compiled.ok) {
+      return NextResponse.json(
+        { error: 'Stored scope failed compilation' },
+        { status: 500 }
+      );
     }
-  }
 
-  const scopeVersions = rt.scopes.listByEngagement(id);
-  const activeScope = scopeVersions.find((sv) => sv.hash === latestApprovedHash);
-  if (!activeScope) {
-    return NextResponse.json(
-      { error: 'No approved scope version found for engagement' },
-      { status: 409 }
-    );
-  }
+    const slot = acquireRunSlot(id);
+    if (!slot.ok) {
+      return NextResponse.json({ error: slot.error }, { status: slot.status });
+    }
+    slotRelease = slot.release;
 
-  const compiled = compileScope(activeScope.version);
-  if (!compiled.ok) {
-    return NextResponse.json(
-      { error: 'Stored scope failed compilation' },
-      { status: 500 }
-    );
-  }
+    const url = new URL(req.url);
+    const isAsync = url.searchParams.get('async') === 'true';
+    const runId = crypto.randomUUID();
+    const startedAt = Date.now();
 
-  const startedAt = Date.now();
-  let toolOutput: ToolOutput | undefined;
-  let errorMessage: string | undefined;
+    const executeJob = async () => {
+      let toolOutput: ToolOutput | undefined;
+      let errorMessage: string | undefined;
+      try {
+        const runResult = await executeRun<ToolOutput>({
+          runId,
+          engagementId: id,
+          actor: auth.actor,
+          tool: tool.id,
+          toolClass: tool.toolClass,
+          target: parsed.data.target,
+          scope: compiled.scope,
+          gate: rt.gate,
+          audit: rt.audit,
+          deadlineMs: 30_000,
+          task: {
+            kind: 'callback',
+            run: async (ctx) => {
+              try {
+                const out = await tool.execute(ctx, parsed.data.target);
+                toolOutput = out;
+                return out;
+              } catch (err) {
+                errorMessage = err instanceof Error ? err.message : String(err);
+                throw err;
+              }
+            },
+          },
+        });
 
-  const runResult = await executeRun<ToolOutput>({
-    engagementId: id,
-    actor: parsed.data.actor,
-    tool: tool.id,
-    toolClass: tool.toolClass,
-    target: parsed.data.target,
-    scope: compiled.scope,
-    gate: rt.gate,
-    audit: rt.audit,
-    task: {
-      kind: 'callback',
-      run: async (ctx) => {
-        try {
-          const out = await tool.execute(ctx, parsed.data.target);
-          toolOutput = out;
-          return out;
-        } catch (err) {
-          errorMessage = err instanceof Error ? err.message : String(err);
-          throw err;
+        const finishedAt = Date.now();
+        const outputText =
+          toolOutput !== undefined
+            ? JSON.stringify(toolOutput)
+            : errorMessage !== undefined
+              ? JSON.stringify({ error: errorMessage })
+              : undefined;
+
+        if (!runResult.auditedFinish) {
+          console.error(
+            `[api:runs.POST] Failed to audit run_finished for run ${runResult.runId}`
+          );
         }
+
+        return {
+          runResult,
+          toolOutput,
+          errorMessage,
+          finishedAt,
+          outputText,
+        };
+      } finally {
+        slot.release();
+      }
+    };
+
+    if (isAsync) {
+      rt.runs.saveRun({
+        id: runId,
+        engagementId: id,
+        tool: tool.id,
+        toolClass: tool.toolClass,
+        target: parsed.data.target,
+        scopeVersionId: activeScope.id,
+        scopeVersionHash: activeScope.hash,
+        status: 'running',
+        startedAt,
+      });
+
+      slotRelease = undefined; // transferred to background job
+      void executeJob()
+        .then((res) => {
+          rt.runs.updateRun(
+            {
+              id: res.runResult.runId,
+              engagementId: id,
+              tool: tool.id,
+              toolClass: tool.toolClass,
+              target: parsed.data.target,
+              scopeVersionId: activeScope.id,
+              scopeVersionHash: activeScope.hash,
+              status: res.runResult.status,
+              ...(res.runResult.exitCode !== undefined
+                ? { exitCode: res.runResult.exitCode }
+                : {}),
+              startedAt,
+              finishedAt: res.finishedAt,
+              ...(res.outputText !== undefined
+                ? { outputText: res.outputText }
+                : {}),
+            },
+            res.runResult.connectionLogs
+          );
+        })
+        .catch((err) => {
+          console.error(`[api:runs.POST] Async run ${runId} failed:`, err);
+          rt.runs.updateRun({
+            id: runId,
+            engagementId: id,
+            tool: tool.id,
+            toolClass: tool.toolClass,
+            target: parsed.data.target,
+            scopeVersionId: activeScope.id,
+            scopeVersionHash: activeScope.hash,
+            status: 'failed',
+            exitCode: 1,
+            startedAt,
+            finishedAt: Date.now(),
+            outputText: JSON.stringify({ error: 'Run execution failed' }),
+          });
+        });
+
+      return NextResponse.json(
+        { run: { id: runId, status: 'running' } },
+        { status: 202 }
+      );
+    }
+
+    const res = await executeJob();
+    slotRelease = undefined;
+    rt.runs.saveRun(
+      {
+        id: res.runResult.runId,
+        engagementId: id,
+        tool: tool.id,
+        toolClass: tool.toolClass,
+        target: parsed.data.target,
+        scopeVersionId: activeScope.id,
+        scopeVersionHash: activeScope.hash,
+        status: res.runResult.status,
+        ...(res.runResult.exitCode !== undefined
+          ? { exitCode: res.runResult.exitCode }
+          : {}),
+        startedAt,
+        finishedAt: res.finishedAt,
+        ...(res.outputText !== undefined ? { outputText: res.outputText } : {}),
       },
-    },
-  });
+      res.runResult.connectionLogs
+    );
 
-  const finishedAt = Date.now();
-  const outputText =
-    toolOutput !== undefined
-      ? JSON.stringify(toolOutput)
-      : errorMessage !== undefined
-        ? JSON.stringify({ error: errorMessage })
-        : undefined;
-
-  rt.runs.saveRun(
-    {
-      id: runResult.runId,
-      engagementId: id,
-      tool: tool.id,
-      toolClass: tool.toolClass,
-      target: parsed.data.target,
-      scopeVersionId: activeScope.id,
-      scopeVersionHash: activeScope.hash,
-      status: runResult.status,
-      ...(runResult.exitCode !== undefined
-        ? { exitCode: runResult.exitCode }
-        : {}),
-      startedAt,
-      finishedAt,
-      ...(outputText !== undefined ? { outputText } : {}),
-    },
-    runResult.connectionLogs
-  );
-
-  return NextResponse.json({
-    run: {
-      id: runResult.runId,
-      status: runResult.status,
-      exitCode: runResult.exitCode,
-      output: toolOutput ?? (errorMessage ? { error: errorMessage } : null),
-      connectionLogs: runResult.connectionLogs,
-    },
-  });
+    return NextResponse.json({
+      run: {
+        id: res.runResult.runId,
+        status: res.runResult.status,
+        exitCode: res.runResult.exitCode,
+        auditedFinish: res.runResult.auditedFinish,
+        output:
+          res.toolOutput ??
+          (res.errorMessage ? { error: res.errorMessage } : null),
+        connectionLogs: res.runResult.connectionLogs,
+      },
+    });
+  } catch (err) {
+    slotRelease?.();
+    return handleApiError(err, 'engagements.runs.POST');
+  }
 }

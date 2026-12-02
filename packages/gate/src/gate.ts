@@ -31,6 +31,10 @@ export type GateDeps = {
   readonly audit: Pick<AuditLog, 'append'>;
   readonly approvals: ScopeApprovals;
   readonly resolver?: Resolver;
+  /** Optional engagement status provider; when set, requires status === 'active'. */
+  readonly getEngagementStatus?: (
+    engagementId: string
+  ) => Promise<string | null> | string | null;
   /** Injected clock, epoch milliseconds. Defaults to Date.now. */
   readonly now?: () => number;
   /** How long to wait for the resolver. Defaults to 5000. */
@@ -78,6 +82,7 @@ export type GateDenial =
   | 'INVALID_TARGET'
   | 'INVALID_RESOLUTION'
   | 'SCOPE_ENGAGEMENT_MISMATCH'
+  | 'ENGAGEMENT_NOT_ACTIVE'
   | 'SCOPE_NOT_APPROVED'
   | 'SCOPE_NOT_CURRENT'
   | 'APPROVAL_CHECK_FAILED'
@@ -207,6 +212,16 @@ export function createGate(deps: GateDeps): Gate {
     if (scope.engagementId !== request.engagementId) {
       preReasons.push('SCOPE_ENGAGEMENT_MISMATCH');
     } else {
+      if (deps.getEngagementStatus) {
+        try {
+          const status = await deps.getEngagementStatus(request.engagementId);
+          if (status !== 'active') {
+            preReasons.push('ENGAGEMENT_NOT_ACTIVE');
+          }
+        } catch {
+          preReasons.push('ENGAGEMENT_NOT_ACTIVE');
+        }
+      }
       try {
         const latest = await approvals.latestApprovedHash(request.engagementId);
         if (latest === null) preReasons.push('SCOPE_NOT_APPROVED');

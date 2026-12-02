@@ -82,7 +82,8 @@ interface DraftRule {
 }
 
 export function ScopeGuardDashboard() {
-  const [actorId, setActorId] = useState<'alice' | 'bob'>('alice');
+  const [sessionActor, setSessionActor] = useState<Actor | null>(null);
+  const [tokenInput, setTokenInput] = useState('');
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<EngagementDetail | null>(null);
@@ -106,10 +107,12 @@ export function ScopeGuardDashboard() {
   );
   const [runTarget, setRunTarget] = useState('https://example.com/');
 
-  const actor: Actor = { kind: 'user', id: actorId };
-
   const loadEngagements = useCallback(async () => {
     const res = await fetch('/api/engagements');
+    if (!res.ok) {
+      setEngagements([]);
+      return;
+    }
     const data = await res.json();
     setEngagements(data.engagements ?? []);
     if (!selectedId && data.engagements?.length > 0) {
@@ -126,8 +129,18 @@ export function ScopeGuardDashboard() {
 
   useEffect(() => {
     let ignore = false;
+    fetch('/api/auth/session')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!ignore && data?.actor) {
+          setSessionActor(data.actor);
+        }
+      })
+      .catch(() => {
+        /* unauthenticated */
+      });
     fetch('/api/engagements')
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : { engagements: [] }))
       .then((data) => {
         if (ignore) return;
         const list = data.engagements ?? [];
@@ -141,6 +154,49 @@ export function ScopeGuardDashboard() {
       ignore = true;
     };
   }, []);
+
+  async function handleSignIn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tokenInput.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${tokenInput.trim()}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? 'Authentication failed');
+        return;
+      }
+      setSessionActor(data.actor);
+      setTokenInput('');
+      await loadEngagements();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setBusy(true);
+    try {
+      await fetch('/api/auth/session', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+      });
+      setSessionActor(null);
+      setEngagements([]);
+      setSelectedId(null);
+      setDetail(null);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!selectedId) return;
@@ -172,7 +228,6 @@ export function ScopeGuardDashboard() {
         body: JSON.stringify({
           name: newName.trim(),
           description: newDesc.trim(),
-          actor,
         }),
       });
       const data = await res.json();
@@ -200,7 +255,6 @@ export function ScopeGuardDashboard() {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          actor,
           notBefore: now - 60_000,
           notAfter: now + 7 * 24 * 60 * 60 * 1000,
           rules: [
@@ -234,7 +288,7 @@ export function ScopeGuardDashboard() {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ actor }),
+          body: JSON.stringify({}),
         }
       );
       const data = await res.json();
@@ -259,7 +313,6 @@ export function ScopeGuardDashboard() {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          actor,
           tool: toolId,
           target: runTarget.trim(),
         }),
@@ -280,22 +333,46 @@ export function ScopeGuardDashboard() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       <header className="border-b border-zinc-800 px-6 py-4 flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Cordon</h1>
+          <h1 className="text-xl font-semibold tracking-tight">ScopeGuard</h1>
           <p className="text-xs text-zinc-400">
             Fail-closed scope gating, pinned-IP egress proxy &amp; hash-chained
             audit log
           </p>
         </div>
         <div className="flex items-center gap-2 text-sm">
-          <span className="text-zinc-400">Active Operator:</span>
-          <select
-            value={actorId}
-            onChange={(e) => setActorId(e.target.value as 'alice' | 'bob')}
-            className="bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-zinc-100"
-          >
-            <option value="alice">alice (user)</option>
-            <option value="bob">bob (user)</option>
-          </select>
+          {sessionActor ? (
+            <>
+              <span className="text-zinc-400">
+                Signed in as{' '}
+                <strong className="text-zinc-100">{sessionActor.id}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                disabled={busy}
+                className="bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded px-2.5 py-1 text-xs text-zinc-200"
+              >
+                Sign out
+              </button>
+            </>
+          ) : (
+            <form onSubmit={handleSignIn} className="flex items-center gap-2">
+              <input
+                type="password"
+                placeholder="Operator Bearer token"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                className="bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-xs text-zinc-100 w-48"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white rounded px-2.5 py-1 text-xs font-medium"
+              >
+                Sign in
+              </button>
+            </form>
+          )}
         </div>
       </header>
 
@@ -420,7 +497,7 @@ export function ScopeGuardDashboard() {
                     className="bg-zinc-900/60 border border-zinc-800 rounded p-4 space-y-3"
                   >
                     <h3 className="text-sm font-medium">
-                      Create Scope Version (as {actorId})
+                      Create Scope Version
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr_auto] gap-2">
                       <select
@@ -517,7 +594,7 @@ export function ScopeGuardDashboard() {
                             disabled={busy}
                             className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded px-3 py-1.5"
                           >
-                            Approve as {actorId}
+                            Approve Scope
                           </button>
                         )}
                       </div>

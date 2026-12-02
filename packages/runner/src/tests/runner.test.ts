@@ -209,7 +209,10 @@ describe('runner & broker', () => {
     cleanups.push(() => target.close());
 
     const { gate, scope } = await setupGateAndAudit();
-    const proxy = await startEgressProxy({ runId: 'run-pinned' });
+    const proxy = await startEgressProxy({
+      runId: 'run-pinned',
+      allowDeniedRanges: true,
+    });
     cleanups.push(() => proxy.close());
 
     const broker = createConnectionBroker({
@@ -303,7 +306,10 @@ describe('runner & broker', () => {
           port: Number(proxyUrl.port),
           method: 'GET',
           path: 'http://' + auth.ips[0] + ':' + auth.port + u.pathname,
-          headers: { host: auth.host + ':' + auth.port },
+          headers: {
+            host: auth.host + ':' + auth.port,
+            'proxy-authorization': 'Bearer ' + process.env.SCOPE_GUARD_PROXY_TOKEN,
+          },
         }, (res) => {
           let body = '';
           res.on('data', (c) => body += c);
@@ -327,6 +333,7 @@ describe('runner & broker', () => {
       scope,
       gate,
       audit,
+      allowDeniedRanges: true,
       task: {
         kind: 'process',
         command: process.execPath,
@@ -422,5 +429,29 @@ describe('runner & broker', () => {
         },
       })
     ).rejects.toThrow('Failed to audit run_started');
+  });
+
+  it('broker returns 500 instead of crashing when authorize throws', async () => {
+    const failingBroker = {
+      async authorize() {
+        throw new Error('unexpected internal failure');
+      },
+    };
+    const brokerServer = await startBrokerServer(failingBroker);
+    try {
+      const res = await fetch(`${brokerServer.url}/authorize`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${brokerServer.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ target: 'https://example.com/' }),
+      });
+      expect(res.status).toBe(500);
+      const json = (await res.json()) as { error: string };
+      expect(json.error).toBe('Internal Server Error');
+    } finally {
+      await brokerServer.close();
+    }
   });
 });

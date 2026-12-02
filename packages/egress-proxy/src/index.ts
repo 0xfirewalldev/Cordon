@@ -12,6 +12,7 @@ export type {
   ParsedProxyTarget,
   TargetRejectionReason,
 } from './allowlist';
+export { checkDefaultIpDenylist } from './denylist';
 export { createEgressProxy, startEgressProxy } from './proxy';
 export type {
   ConnectionDecisionReason,

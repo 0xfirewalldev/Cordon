@@ -16,6 +16,7 @@ export function createNetnsWrapCommand(): (
 
 export interface SandboxEnvOptions {
   readonly proxyUrl: string;
+  readonly proxyToken?: string;
   readonly brokerUrl: string;
   readonly brokerToken: string;
   readonly brokerSocketPath?: string;
@@ -25,6 +26,14 @@ export interface SandboxEnvOptions {
   readonly path?: string;
 }
 
+function withProxyCredentials(proxyUrl: string, token?: string): string {
+  if (!token) return proxyUrl;
+  const parsed = new URL(proxyUrl);
+  parsed.username = 'sg';
+  parsed.password = token;
+  return parsed.toString().replace(/\/$/, '');
+}
+
 /**
  * Builds a minimal, scrubbed environment for a sandboxed runner process.
  * Host secrets are excluded; proxy and broker coordinates are injected.
@@ -32,13 +41,20 @@ export interface SandboxEnvOptions {
 export function buildSandboxEnv(
   options: SandboxEnvOptions
 ): Record<string, string> {
+  const authedProxyUrl = withProxyCredentials(
+    options.proxyUrl,
+    options.proxyToken
+  );
   return {
     PATH: options.path ?? process.env.PATH ?? '',
-    HTTP_PROXY: options.proxyUrl,
-    HTTPS_PROXY: options.proxyUrl,
-    ALL_PROXY: options.proxyUrl,
+    HTTP_PROXY: authedProxyUrl,
+    HTTPS_PROXY: authedProxyUrl,
+    ALL_PROXY: authedProxyUrl,
     NO_PROXY: '',
     SCOPE_GUARD_PROXY_URL: options.proxyUrl,
+    ...(options.proxyToken !== undefined
+      ? { SCOPE_GUARD_PROXY_TOKEN: options.proxyToken }
+      : {}),
     SCOPE_GUARD_BROKER_URL: options.brokerUrl,
     SCOPE_GUARD_BROKER_TOKEN: options.brokerToken,
     ...(options.brokerSocketPath !== undefined
@@ -54,6 +70,10 @@ export interface SandboxedProcessOptions {
   readonly cwd?: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
+  /** Grace period after SIGTERM before escalating to SIGKILL. Defaults to `2000`. */
+  readonly killGraceMs?: number;
+  /** Maximum bytes captured from stdout and from stderr individually. Defaults to `1048576` (1 MiB). */
+  readonly maxOutputBytes?: number;
   readonly signal?: AbortSignal;
   /**
    * Optional command wrapper (e.g., network namespace / container / bwrap)
@@ -95,16 +115,41 @@ export function spawnSandboxedProcess(
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    const maxOutputBytes = options.maxOutputBytes ?? 1_048_576;
+    const killGraceMs = options.killGraceMs ?? 2000;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let timedOut = false;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
 
-    child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdoutBytes >= maxOutputBytes) return;
+      const remaining = maxOutputBytes - stdoutBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stdoutChunks.push(slice);
+      stdoutBytes += slice.length;
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= maxOutputBytes) return;
+      const remaining = maxOutputBytes - stderrBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stderrChunks.push(slice);
+      stderrBytes += slice.length;
+    });
 
     const terminate = () => {
-      if (!child.killed) {
+      if (!child.killed && child.exitCode === null) {
         child.kill('SIGTERM');
+        if (killTimer === undefined) {
+          killTimer = setTimeout(() => {
+            if (child.exitCode === null) {
+              child.kill('SIGKILL');
+            }
+          }, killGraceMs);
+          killTimer.unref?.();
+        }
       }
     };
 
@@ -130,6 +175,7 @@ export function spawnSandboxedProcess(
 
     const cleanup = () => {
       if (timer !== undefined) clearTimeout(timer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
       options.signal?.removeEventListener('abort', onAbort);
     };
 

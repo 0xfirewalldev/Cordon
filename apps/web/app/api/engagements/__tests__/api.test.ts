@@ -1,0 +1,297 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { GET as listEngagements, POST as createEngagement } from '../route';
+import { GET as getEngagement, PATCH as patchEngagement } from '../[id]/route';
+import { POST as assignMember } from '../[id]/members/route';
+import { GET as getReport } from '../[id]/report/route';
+import { POST as startRun } from '../[id]/runs/route';
+import { POST as createScope } from '../[id]/scopes/route';
+import { POST as approveScope } from '../[id]/scopes/[scopeId]/approve/route';
+
+const TOKENS = {
+  'token-alice': { id: 'alice', kind: 'user' },
+  'token-bob': { id: 'bob', kind: 'user' },
+  'token-carol': { id: 'carol', kind: 'user' },
+  'token-svc': { id: 'ci-bot', kind: 'service' },
+};
+
+let tmpDir: string;
+
+function makeReq(
+  url: string,
+  options: {
+    method?: string;
+    token?: string;
+    contentType?: string;
+    origin?: string;
+    host?: string;
+    body?: unknown;
+  } = {}
+): Request {
+  const headers = new Headers();
+  headers.set('host', options.host ?? 'localhost:3000');
+  if (options.token) {
+    headers.set('authorization', `Bearer ${options.token}`);
+  }
+  if (options.contentType !== undefined) {
+    headers.set('content-type', options.contentType);
+  } else if (options.body !== undefined) {
+    headers.set('content-type', 'application/json');
+  }
+  if (options.origin !== undefined) {
+    headers.set('origin', options.origin);
+  }
+  return new Request(url, {
+    method: options.method ?? 'GET',
+    headers,
+    ...(options.body !== undefined
+      ? {
+          body:
+            typeof options.body === 'string'
+              ? options.body
+              : JSON.stringify(options.body),
+        }
+      : {}),
+  });
+}
+
+describe('web API routes security & workflow', () => {
+  beforeAll(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-api-test-'));
+    process.env.SCOPE_GUARD_DB_PATH = path.join(tmpDir, 'test.db');
+    process.env.SCOPE_GUARD_CHECKPOINT_PATH = path.join(
+      tmpDir,
+      'test.checkpoints.jsonl'
+    );
+    process.env.SCOPE_GUARD_AUTH_SECRET = 'test-secret-key-at-least-16-chars';
+    process.env.SCOPE_GUARD_TOKENS = JSON.stringify(TOKENS);
+    (globalThis as Record<string, unknown>).__scopeGuardRuntime = undefined;
+  });
+
+  afterAll(() => {
+    (globalThis as Record<string, unknown>).__scopeGuardRuntime = undefined;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rejects unauthenticated requests, bad Content-Type, and disallowed Origin/Host', async () => {
+    const unauthedGet = await listEngagements(
+      makeReq('http://localhost:3000/api/engagements')
+    );
+    expect(unauthedGet.status).toBe(401);
+
+    const badCt = await createEngagement(
+      makeReq('http://localhost:3000/api/engagements', {
+        method: 'POST',
+        token: 'token-alice',
+        contentType: 'text/plain',
+        body: JSON.stringify({ name: 'CSRF Test' }),
+      })
+    );
+    expect(badCt.status).toBe(415);
+
+    const badOrigin = await createEngagement(
+      makeReq('http://localhost:3000/api/engagements', {
+        method: 'POST',
+        token: 'token-alice',
+        origin: 'https://evil.example',
+        body: { name: 'CSRF Origin' },
+      })
+    );
+    expect(badOrigin.status).toBe(403);
+
+    const badHost = await listEngagements(
+      makeReq('http://evil.example/api/engagements', {
+        token: 'token-alice',
+        host: 'evil.example',
+      })
+    );
+    expect(badHost.status).toBe(403);
+  });
+
+  it('enforces per-engagement roles, two-person approval, status transitions, and expired/rollback blocks', async () => {
+    // 1. Alice creates engagement (becomes lead)
+    const createRes = await createEngagement(
+      makeReq('http://localhost:3000/api/engagements', {
+        method: 'POST',
+        token: 'token-alice',
+        body: { name: 'Alpha Engagement', description: 'test' },
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const { engagement } = (await createRes.json()) as {
+      engagement: { id: string; status: string };
+    };
+    const engId = engagement.id;
+    expect(engId).toMatch(/^eng-[0-9a-f-]{36}$/);
+
+    // 2. Bob (not a member yet) cannot view engagement
+    const bobGet = await getEngagement(
+      makeReq(`http://localhost:3000/api/engagements/${engId}`, {
+        token: 'token-bob',
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(bobGet.status).toBe(403);
+
+    // 3. Alice assigns Bob as approver and Carol as tester
+    const assignBob = await assignMember(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/members`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: { actor: { kind: 'user', id: 'bob' }, role: 'approver' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(assignBob.status).toBe(201);
+
+    const assignCarol = await assignMember(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/members`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: { actor: { kind: 'user', id: 'carol' }, role: 'tester' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(assignCarol.status).toBe(201);
+
+    // 4. Alice creates an expired scope version -> Bob cannot approve it
+    const now = Date.now();
+    const expiredScopeRes = await createScope(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/scopes`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: {
+          notBefore: now - 120_000,
+          notAfter: now - 60_000,
+          rules: [
+            {
+              id: 'r-exp',
+              effect: 'include',
+              targetType: 'domain',
+              pattern: 'example.com',
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(expiredScopeRes.status).toBe(201);
+    const { scopeVersion: expiredSv } = (await expiredScopeRes.json()) as {
+      scopeVersion: { id: string };
+    };
+
+    const approveExpired = await approveScope(
+      makeReq(
+        `http://localhost:3000/api/engagements/${engId}/scopes/${expiredSv.id}/approve`,
+        {
+          method: 'POST',
+          token: 'token-bob',
+          body: {},
+        }
+      ),
+      { params: Promise.resolve({ id: engId, scopeId: expiredSv.id }) }
+    );
+    expect(approveExpired.status).toBe(409);
+
+    // 5. Alice creates valid scope v1; Alice cannot self-approve; Bob approves -> active
+    const sv1Res = await createScope(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/scopes`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: {
+          notBefore: now - 60_000,
+          notAfter: now + 3_600_000,
+          rules: [
+            {
+              id: 'r1',
+              effect: 'include',
+              targetType: 'domain',
+              pattern: 'example.com',
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(sv1Res.status).toBe(201);
+    const { scopeVersion: sv1 } = (await sv1Res.json()) as {
+      scopeVersion: { id: string };
+    };
+
+    const selfApprove = await approveScope(
+      makeReq(
+        `http://localhost:3000/api/engagements/${engId}/scopes/${sv1.id}/approve`,
+        {
+          method: 'POST',
+          token: 'token-alice',
+          body: {},
+        }
+      ),
+      { params: Promise.resolve({ id: engId, scopeId: sv1.id }) }
+    );
+    expect(selfApprove.status).toBe(403);
+
+    const bobApprove = await approveScope(
+      makeReq(
+        `http://localhost:3000/api/engagements/${engId}/scopes/${sv1.id}/approve`,
+        {
+          method: 'POST',
+          token: 'token-bob',
+          body: {},
+        }
+      ),
+      { params: Promise.resolve({ id: engId, scopeId: sv1.id }) }
+    );
+    expect(bobApprove.status).toBe(200);
+
+    // 6. Re-approving same/older scope is blocked as rollback
+    const reApprove = await approveScope(
+      makeReq(
+        `http://localhost:3000/api/engagements/${engId}/scopes/${sv1.id}/approve`,
+        {
+          method: 'POST',
+          token: 'token-bob',
+          body: {},
+        }
+      ),
+      { params: Promise.resolve({ id: engId, scopeId: sv1.id }) }
+    );
+    expect(reApprove.status).toBe(409);
+
+    // 7. Alice pauses engagement -> Carol (tester) cannot run while paused
+    const pauseRes = await patchEngagement(
+      makeReq(`http://localhost:3000/api/engagements/${engId}`, {
+        method: 'PATCH',
+        token: 'token-alice',
+        body: { status: 'paused', reason: 'maintenance' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(pauseRes.status).toBe(200);
+
+    const runWhilePaused = await startRun(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/runs`, {
+        method: 'POST',
+        token: 'token-carol',
+        body: { tool: 'http-probe', target: 'https://example.com/' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(runWhilePaused.status).toBe(409);
+
+    // 8. Report verifies anchored audit chain
+    const reportRes = await getReport(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/report`, {
+        token: 'token-bob',
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(reportRes.status).toBe(200);
+    const { report } = (await reportRes.json()) as {
+      report: { auditChain: { valid: boolean } };
+    };
+    expect(report.auditChain.valid).toBe(true);
+  });
+});

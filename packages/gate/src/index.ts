@@ -9,3 +9,9 @@ export type {
 } from './gate';
 export { createAuditApprovals } from './approvals';
 export type { ScopeApprovals } from './approvals';
+export { createDnsBackend, createDnsResolver } from './dns-resolver';
+export type {
+  DnsAnswer,
+  DnsBackend,
+  DnsResolverOptions,
+} from './dns-resolver';

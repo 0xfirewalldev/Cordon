@@ -178,4 +178,27 @@ describe('@scope-guard/db', () => {
     expect(runs.listConnectionsByEngagement('eng-1')).toHaveLength(1);
     db.close();
   });
+
+  it('enforces append-only triggers on audit_records', async () => {
+    const db = openDatabase(':memory:');
+    const store = createSqliteAuditStore(db);
+    const log = createAuditLog({ store, now: () => NOW });
+
+    await log.append({
+      engagementId: 'eng-trig',
+      actor: ALICE,
+      type: 'engagement_status_changed',
+      payload: { from: 'draft', to: 'active' },
+    });
+
+    expect(() =>
+      db.exec(`UPDATE audit_records SET hash = 'tampered' WHERE seq = 0`)
+    ).toThrow(/append-only/);
+
+    expect(() =>
+      db.exec(`DELETE FROM audit_records WHERE seq = 0`)
+    ).toThrow(/append-only/);
+
+    db.close();
+  });
 });

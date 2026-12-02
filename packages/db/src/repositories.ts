@@ -4,6 +4,15 @@ import type { ConnectionLogEntry } from '@scope-guard/egress-proxy';
 import type { ScopeVersionType, ToolClassEnum } from '@scope-guard/scope';
 
 export type EngagementStatus = 'draft' | 'active' | 'paused' | 'closed';
+export type EngagementRole = 'lead' | 'approver' | 'tester';
+
+export interface StoredEngagementMember {
+  readonly engagementId: string;
+  readonly actor: Actor;
+  readonly role: EngagementRole;
+  readonly assignedAt: number;
+  readonly assignedBy: Actor;
+}
 
 export interface StoredEngagement {
   readonly id: string;
@@ -140,6 +149,9 @@ export function createRunRepo(db: DatabaseSync) {
     `INSERT INTO runs (id, engagement_id, tool, tool_class, target, scope_version_id, scope_version_hash, status, exit_code, started_at, finished_at, output_text)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
+  const updateRunStmt = db.prepare(
+    `UPDATE runs SET status = ?, exit_code = ?, finished_at = ?, output_text = ? WHERE id = ?`
+  );
   const listRunsStmt = db.prepare(
     `SELECT * FROM runs WHERE engagement_id = ? ORDER BY started_at DESC`
   );
@@ -241,6 +253,43 @@ export function createRunRepo(db: DatabaseSync) {
         throw err;
       }
     },
+    updateRun(run: StoredRun, logs: readonly ConnectionLogEntry[] = []): void {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        updateRunStmt.run(
+          run.status,
+          run.exitCode ?? null,
+          run.finishedAt ?? null,
+          run.outputText ?? null,
+          run.id
+        );
+        for (const log of logs) {
+          insertConnStmt.run(
+            run.id,
+            log.seq,
+            log.timestamp,
+            log.protocol,
+            log.method,
+            log.rawTarget,
+            log.ip,
+            log.port,
+            log.hostHeader ?? null,
+            log.allowed ? 1 : 0,
+            log.reason,
+            log.statusCode,
+            log.error ?? null
+          );
+        }
+        db.exec('COMMIT;');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+    },
     listByEngagement(engagementId: string): readonly StoredRun[] {
       return (
         listRunsStmt.all(engagementId) as Array<Record<string, unknown>>
@@ -259,6 +308,89 @@ export function createRunRepo(db: DatabaseSync) {
           Record<string, unknown>
         >
       ).map(mapConn);
+    },
+  };
+}
+
+export function createMembershipRepo(db: DatabaseSync) {
+  const assignStmt = db.prepare(
+    `INSERT OR IGNORE INTO engagement_members
+      (engagement_id, actor_kind, actor_id, role, assigned_at, assigned_by_kind, assigned_by_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  const revokeStmt = db.prepare(
+    `DELETE FROM engagement_members
+     WHERE engagement_id = ? AND actor_kind = ? AND actor_id = ? AND role = ?`
+  );
+  const listByEngagementStmt = db.prepare(
+    `SELECT * FROM engagement_members WHERE engagement_id = ? ORDER BY assigned_at ASC`
+  );
+  const listRolesStmt = db.prepare(
+    `SELECT role FROM engagement_members
+     WHERE engagement_id = ? AND actor_kind = ? AND actor_id = ?`
+  );
+  const listEngagementIdsForActorStmt = db.prepare(
+    `SELECT DISTINCT engagement_id FROM engagement_members
+     WHERE actor_kind = ? AND actor_id = ?`
+  );
+
+  const mapRow = (row: Record<string, unknown>): StoredEngagementMember => ({
+    engagementId: row.engagement_id as string,
+    actor: {
+      kind: row.actor_kind as Actor['kind'],
+      id: row.actor_id as string,
+    },
+    role: row.role as EngagementRole,
+    assignedAt: row.assigned_at as number,
+    assignedBy: {
+      kind: row.assigned_by_kind as Actor['kind'],
+      id: row.assigned_by_id as string,
+    },
+  });
+
+  return {
+    assign(input: StoredEngagementMember): void {
+      assignStmt.run(
+        input.engagementId,
+        input.actor.kind,
+        input.actor.id,
+        input.role,
+        input.assignedAt,
+        input.assignedBy.kind,
+        input.assignedBy.id
+      );
+    },
+    revoke(engagementId: string, actor: Actor, role: EngagementRole): void {
+      revokeStmt.run(engagementId, actor.kind, actor.id, role);
+    },
+    listByEngagement(engagementId: string): readonly StoredEngagementMember[] {
+      return (
+        listByEngagementStmt.all(engagementId) as Array<Record<string, unknown>>
+      ).map(mapRow);
+    },
+    getRoles(engagementId: string, actor: Actor): readonly EngagementRole[] {
+      return (
+        listRolesStmt.all(engagementId, actor.kind, actor.id) as Array<{
+          role: EngagementRole;
+        }>
+      ).map((r) => r.role);
+    },
+    hasRole(
+      engagementId: string,
+      actor: Actor,
+      role: EngagementRole
+    ): boolean {
+      return this.getRoles(engagementId, actor).includes(role);
+    },
+    hasAnyRole(engagementId: string, actor: Actor): boolean {
+      return this.getRoles(engagementId, actor).length > 0;
+    },
+    listEngagementIdsForActor(actor: Actor): readonly string[] {
+      return (
+        listEngagementIdsForActorStmt.all(actor.kind, actor.id) as Array<{
+          engagement_id: string;
+        }>
+      ).map((r) => r.engagement_id);
     },
   };
 }

@@ -48,7 +48,11 @@ export {
   type RedactOptions,
 } from './redact';
 
-// buildRecord, computeRecordHash, UnsignedRecord, InMemoryAuditStore, createMemoryStore,
+export {
+  createFileCheckpointAnchor,
+  type CheckpointAnchor,
+  type SignedCheckpoint,
+} from './checkpoint';
 // EpochMs, Id, and Sha256Hash are intentionally NOT exported from the public entry-point.
 // - Use AuditLog.append as the only write path.
 // - Import InMemoryAuditStore / createMemoryStore from '@scope-guard/audit/testing' in tests.

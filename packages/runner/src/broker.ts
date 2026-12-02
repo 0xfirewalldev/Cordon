@@ -177,56 +177,66 @@ export async function startBrokerServer(
   const activeSockets = new Set<net.Socket>();
 
   const server = http.createServer(async (req, res) => {
-    const authHeader = req.headers.authorization;
-    const provided =
-      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-        ? authHeader.slice('Bearer '.length)
-        : '';
-
-    if (!constantTimeTokenMatch(token, provided)) {
-      res.writeHead(401, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Unauthorized' }));
-      return;
-    }
-
-    if (req.url !== '/authorize') {
-      res.writeHead(404, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Not Found' }));
-      return;
-    }
-
-    if (req.method !== 'POST') {
-      res.writeHead(405, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Method Not Allowed' }));
-      return;
-    }
-
-    let body: unknown;
     try {
-      body = await readJsonBody(req);
-    } catch {
-      res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Bad Request' }));
-      return;
-    }
+      const authHeader = req.headers.authorization;
+      const provided =
+        typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice('Bearer '.length)
+          : '';
 
-    if (
-      typeof body !== 'object' ||
-      body === null ||
-      typeof (body as { target?: unknown }).target !== 'string'
-    ) {
-      res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Missing target string' }));
-      return;
-    }
+      if (!constantTimeTokenMatch(token, provided)) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
 
-    const decision = await broker.authorize(
-      (body as { target: string }).target
-    );
-    res.writeHead(decision.allowed ? 200 : 403, {
-      'content-type': 'application/json',
-    });
-    res.end(JSON.stringify(decision));
+      if (req.url !== '/authorize') {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Not Found' }));
+        return;
+      }
+
+      if (req.method !== 'POST') {
+        res.writeHead(405, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+        return;
+      }
+
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Bad Request' }));
+        return;
+      }
+
+      if (
+        typeof body !== 'object' ||
+        body === null ||
+        typeof (body as { target?: unknown }).target !== 'string'
+      ) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Missing target string' }));
+        return;
+      }
+
+      const decision = await broker.authorize(
+        (body as { target: string }).target
+      );
+      res.writeHead(decision.allowed ? 200 : 403, {
+        'content-type': 'application/json',
+      });
+      res.end(JSON.stringify(decision));
+    } catch (err) {
+      console.error('[broker] Unhandled request error:', err);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Internal Server Error' }));
+      } else {
+        res.destroy();
+      }
+    }
   });
 
   server.on('connection', socket => {

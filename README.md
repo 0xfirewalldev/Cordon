@@ -134,6 +134,8 @@ By default, `apps/web` stores the database at `.data/scope-guard.db` (configurab
 
 See [`infra/README.md`](./infra/README.md) for isolation primitives that make proxy/broker enforcement binding at the kernel level:
 
+> **Experimental Notice (`kind: 'process'`):** Unisolated `kind: 'process'` sandboxing (without Linux `netns` / `iptables` / `ip6tables` container isolation) is **experimental** and relies on cooperative proxy environment variables. Additionally, `(ip, port)` egress allowlists enforce IP and port boundaries only—they do not enforce HTTP path or virtual-host (`Host` header) boundaries at the proxy layer.
+
 - [`infra/sandbox/net-isolate.sh`](./infra/sandbox/net-isolate.sh): Wraps a command in `unshare --user --map-root-user --net`, removing all external network interfaces and routes. Pair with a Unix domain socket for broker/proxy IPC.
 - [`infra/docker/runner.Dockerfile`](./infra/docker/runner.Dockerfile): Minimal `node:26-slim` non-root (`runner`) container image with `iptables`, `iproute2`, and `util-linux` for `--network=none` or firewall-enforced sandboxes.
 - [`infra/docker/egress-iptables.sh`](./infra/docker/egress-iptables.sh): Default-deny `OUTPUT` `iptables` policy allowing only established/related packets and loopback TCP to `SCOPE_GUARD_PROXY_PORT` (default `8080`) and `SCOPE_GUARD_BROKER_PORT` (default `8081`), rejecting everything else with `icmp-port-unreachable`.

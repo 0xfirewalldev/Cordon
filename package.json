@@ -1,6 +1,13 @@
 {
     "name": "scope-guard",
     "private": true,
+    "engines": {
+        "node": ">=22.13.0 <27.0.0"
+    },
+    "scripts": {
+        "test": "vitest run",
+        "typecheck": "npm run --workspaces --if-present typecheck"
+    },
     "workspaces": [
         "apps/*",
         "packages/*"
@@ -8,9 +15,13 @@
     "devDependencies": {
         "@types/node": "^24.19.2",
         "prettier-plugin-tailwindcss": "^0.8.1",
-        "typescript": "^6.0.3"
+        "typescript": "^6.0.3",
+        "vitest": "^5.1.0"
     },
     "dependencies": {
         "prettier": "^3.10.1"
+    },
+    "overrides": {
+        "cross-spawn": ">=7.0.6"
     }
 }

@@ -30,11 +30,13 @@ export type RunStatus = 'succeeded' | 'failed' | 'cancelled' | 'timed_out';
 export interface RunCallbackContext {
   readonly runId: string;
   readonly proxyUrl: string;
+  readonly proxyToken: string;
   readonly brokerUrl: string;
   readonly brokerToken: string;
   readonly broker: ConnectionBroker;
   readonly client: PinnedClient;
   readonly env: Readonly<Record<string, string>>;
+  readonly signal: AbortSignal;
 }
 
 export type RunTask<T = unknown> =
@@ -70,6 +72,15 @@ export interface ExecuteRunOptions<T = unknown> {
   readonly onConnection?: (entry: ConnectionLogEntry) => void;
   readonly now?: () => number;
   readonly brokerSocketPath?: string;
+  readonly deadlineMs?: number;
+  readonly signal?: AbortSignal;
+  readonly deniedPorts?: readonly number[];
+  readonly allowDeniedRanges?: boolean;
+  readonly onDenylistOverride?: (info: {
+    readonly ip: string;
+    readonly port: number;
+    readonly label: string;
+  }) => void;
 }
 
 export interface ExecuteRunResult<T = unknown> {
@@ -139,10 +150,32 @@ export async function executeRun<T = unknown>(
   let processResult: SandboxedProcessResult | undefined;
   let callbackResult: T | undefined;
 
+  const proxyToken = crypto.randomBytes(24).toString('base64url');
+  const runController = new AbortController();
+  const deadlineMs = options.deadlineMs ?? 60_000;
+  const deadlineTimer = setTimeout(() => {
+    runController.abort(new Error(`Run exceeded wall-clock deadline (${deadlineMs}ms)`));
+  }, deadlineMs);
+  const onParentAbort = () => {
+    runController.abort(options.signal?.reason);
+  };
+  options.signal?.addEventListener('abort', onParentAbort, { once: true });
+
   try {
     proxy = await startEgressProxy({
       runId,
+      authToken: proxyToken,
       allowlist: [],
+      signal: runController.signal,
+      ...(options.deniedPorts !== undefined
+        ? { deniedPorts: options.deniedPorts }
+        : {}),
+      ...(options.allowDeniedRanges !== undefined
+        ? { allowDeniedRanges: options.allowDeniedRanges }
+        : {}),
+      ...(options.onDenylistOverride !== undefined
+        ? { onDenylistOverride: options.onDenylistOverride }
+        : {}),
       ...(options.onConnection !== undefined
         ? { onConnection: options.onConnection }
         : {}),
@@ -167,6 +200,7 @@ export async function executeRun<T = unknown>(
     const proxyUrl = proxy.url!;
     const env = buildSandboxEnv({
       proxyUrl,
+      proxyToken,
       brokerUrl: brokerServer.url,
       brokerToken: brokerServer.token,
       ...(brokerServer.socketPath !== undefined
@@ -178,32 +212,37 @@ export async function executeRun<T = unknown>(
     });
 
     if (options.task.kind === 'callback') {
-      const client = createPinnedClient({ broker, proxyUrl });
+      const client = createPinnedClient({ broker, proxyUrl, proxyToken });
       try {
         callbackResult = await options.task.run({
           runId,
           proxyUrl,
+          proxyToken,
           brokerUrl: brokerServer.url,
           brokerToken: brokerServer.token,
           broker,
           client,
           env,
+          signal: runController.signal,
         });
         status = 'succeeded';
         exitCode = 0;
       } catch {
-        status = 'failed';
+        status = runController.signal.aborted ? 'timed_out' : 'failed';
         exitCode = 1;
       }
     } else {
       try {
+        const combinedSignal = options.task.signal
+          ? AbortSignal.any([runController.signal, options.task.signal])
+          : runController.signal;
         processResult = await spawnSandboxedProcess({
           command: options.task.command,
           args: options.task.args,
           cwd: options.task.cwd,
           env,
           timeoutMs: options.task.timeoutMs,
-          signal: options.task.signal,
+          signal: combinedSignal,
           wrapCommand: options.task.wrapCommand,
         });
         exitCode = clampExitCode(processResult.exitCode);
@@ -221,6 +260,8 @@ export async function executeRun<T = unknown>(
       }
     }
   } finally {
+    clearTimeout(deadlineTimer);
+    options.signal?.removeEventListener('abort', onParentAbort);
     if (brokerServer !== undefined) {
       await brokerServer.close();
     }

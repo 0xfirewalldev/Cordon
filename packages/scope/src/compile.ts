@@ -262,7 +262,6 @@ export function compileScope(input: unknown): CompileScopeResult {
       engagementId: scope.engagementId,
       notBefore: scope.notBefore,
       notAfter: scope.notAfter,
-      // TODO(hash): recompute from the canonical serialization and reject on mismatch.
       hash: scope.hash,
       createdAt: scope.createdAt,
       rules: Object.freeze(rules),
