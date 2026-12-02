@@ -2,13 +2,13 @@
 
 A fast, deterministic, fail-closed security scope evaluation engine.
 
-ScopeGuard evaluates whether security tools (passive recon, port scanners, intrusive active fuzzers, proxy crawlers) are authorized to interact with specific targets (domains, wildcards, IPs, CIDRs, and URL prefixes) during an engagement.
+Cordon evaluates whether security tools (passive recon, port scanners, intrusive active fuzzers, proxy crawlers) are authorized to interact with specific targets (domains, wildcards, IPs, CIDRs, and URL prefixes) during an engagement.
 
 ---
 
 ## Architecture & Data Flow
 
-ScopeGuard enforces a strict separation between **untrusted raw inputs** and **immutable, normalized evaluation structures**:
+Cordon enforces a strict separation between **untrusted raw inputs** and **immutable, normalized evaluation structures**:
 
 ```mermaid
 flowchart TD

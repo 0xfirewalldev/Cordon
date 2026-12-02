@@ -85,7 +85,7 @@ describe('@scope-guard/report', () => {
     expect(report.connections.allowed).toBe(1);
 
     const md = formatReportMarkdown(report);
-    expect(md).toContain('# ScopeGuard Engagement Report: Report Test');
+    expect(md).toContain('# Cordon Engagement Report: Report Test');
     expect(md).toContain('**Audit Chain**: VALID (2 records)');
     expect(md).toContain('93.184.216.34:443');
   });

@@ -158,7 +158,7 @@ function escapeMarkdownCode(value: string): string {
 
 export function formatReportMarkdown(report: EngagementReport): string {
   const lines: string[] = [
-    `# ScopeGuard Engagement Report: ${escapeMarkdownText(report.engagement.name)}`,
+    `# Cordon Engagement Report: ${escapeMarkdownText(report.engagement.name)}`,
     '',
     `- **Engagement ID**: \`${escapeMarkdownCode(report.engagement.id)}\``,
     `- **Status**: ${report.engagement.status}`,

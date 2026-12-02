@@ -57,7 +57,7 @@ export async function GET(
         status: 200,
         headers: {
           'content-type': 'text/markdown; charset=utf-8',
-          'content-disposition': `attachment; filename="scopeguard-${id}.md"`,
+          'content-disposition': `attachment; filename="cordon-${id}.md"`,
         },
       });
     }

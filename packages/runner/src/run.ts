@@ -100,7 +100,7 @@ function clampExitCode(code: number | null | undefined): number | undefined {
 }
 
 /**
- * Runs a sandboxed tool or callback with full ScopeGuard enforcement:
+ * Runs a sandboxed tool or callback with full Cordon enforcement:
  *   1. Audits `run_started` (fail-closed if audit append fails).
  *   2. Starts a per-run `EgressProxy` (initially empty allowlist) and `BrokerServer`.
  *   3. Executes the task with scrubbed env / pinned client.

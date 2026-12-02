@@ -1,6 +1,6 @@
 FROM node:26-slim
 
-# Minimal non-root runtime for sandboxed ScopeGuard tool execution.
+# Minimal non-root runtime for sandboxed Cordon tool execution.
 RUN useradd --create-home --shell /bin/sh runner \
   && apt-get update \
   && apt-get install -y --no-install-recommends iptables iproute2 util-linux \

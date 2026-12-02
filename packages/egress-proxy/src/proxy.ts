@@ -389,7 +389,7 @@ export function createEgressProxy(
       });
       res.writeHead(407, {
         'content-type': 'text/plain',
-        'proxy-authenticate': 'Basic realm="ScopeGuard"',
+        'proxy-authenticate': 'Basic realm="Cordon"',
         connection: 'close',
       });
       res.end('Proxy Authentication Required');
@@ -630,7 +630,7 @@ export function createEgressProxy(
       writeSocketHttpError(
         clientSocket,
         407,
-        'Proxy-Authenticate: Basic realm="ScopeGuard"\r\n'
+        'Proxy-Authenticate: Basic realm="Cordon"\r\n'
       );
       return;
     }

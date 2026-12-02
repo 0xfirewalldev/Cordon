@@ -60,7 +60,7 @@ flowchart LR
 
 ## Monorepo Structure
 
-ScopeGuard is organized as an npm workspaces monorepo (`apps/*` and `packages/*`) using TypeScript (`ES2022`, `ESNext`, `strict: true`).
+Cordon is organized as an npm workspaces monorepo (`apps/*` and `packages/*`) using TypeScript (`ES2022`, `ESNext`, `strict: true`).
 
 ### Packages (`packages/`)
 
@@ -91,7 +91,7 @@ ScopeGuard is organized as an npm workspaces monorepo (`apps/*` and `packages/*`
 
 `apps/web` is a Next.js 16 (App Router, React 19, Tailwind CSS v4) dashboard and REST API.
 
-### UI (`ScopeGuardDashboard.tsx`)
+### UI (`CordonDashboard.tsx`)
 
 - **Actor Switcher**: Toggle between `alice` and `bob` in the UI to test two-person scope creation and approval workflows.
 - **Tabs**:

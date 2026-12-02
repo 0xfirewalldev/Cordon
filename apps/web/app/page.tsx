@@ -1,5 +1,5 @@
-import { ScopeGuardDashboard } from '@/components/ScopeGuardDashboard';
+import { CordonDashboard } from '@/components/CordonDashboard';
 
 export default function Home() {
-  return <ScopeGuardDashboard />;
+  return <CordonDashboard />;
 }
