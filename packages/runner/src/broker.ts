@@ -38,6 +38,8 @@ export interface ConnectionBrokerOptions {
   readonly actor: Actor;
   readonly toolClass: ToolClassEnum;
   readonly proxy: EgressProxy;
+  /** Maximum `/authorize` calls permitted for this broker instance. Defaults to `100`. */
+  readonly maxAuthorizeCalls?: number;
 }
 
 function resolveEffectivePort(
@@ -63,9 +65,20 @@ export function createConnectionBroker(
   options: ConnectionBrokerOptions
 ): ConnectionBroker {
   const { gate, scope, engagementId, actor, toolClass, proxy } = options;
+  const maxCalls = options.maxAuthorizeCalls ?? 100;
+  let callCount = 0;
 
   return {
     async authorize(target: string): Promise<BrokerAuthorizeResult> {
+      if (callCount >= maxCalls) {
+        return {
+          allowed: false,
+          reasons: ['BROKER_RATE_LIMIT'],
+          audited: false,
+        };
+      }
+      callCount++;
+
       const result = await gate.check(scope, {
         engagementId,
         actor,

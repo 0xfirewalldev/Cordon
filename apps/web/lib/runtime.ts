@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns';
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   createAuditLog,
@@ -12,6 +13,7 @@ import {
   createMembershipRepo,
   createRunRepo,
   createScopeVersionRepo,
+  createSessionRevocationRepo,
   createSqliteAuditStore,
   openDatabase,
 } from '@scope-guard/db';
@@ -31,6 +33,7 @@ export interface ScopeGuardRuntime {
   readonly memberships: ReturnType<typeof createMembershipRepo>;
   readonly scopes: ReturnType<typeof createScopeVersionRepo>;
   readonly runs: ReturnType<typeof createRunRepo>;
+  readonly revokedSessions: ReturnType<typeof createSessionRevocationRepo>;
   readonly checkpointAnchor: CheckpointAnchor;
 }
 
@@ -73,10 +76,41 @@ export function getRuntime(): ScopeGuardRuntime {
     (dbPath === ':memory:'
       ? path.join(process.cwd(), '.data', 'memory.checkpoints.jsonl')
       : `${dbPath}.checkpoints.jsonl`);
-  const checkpointSecret =
-    process.env.SCOPE_GUARD_CHECKPOINT_SECRET ??
-    process.env.SCOPE_GUARD_AUTH_SECRET ??
-    crypto.randomBytes(32);
+  const resolveCheckpointSecret = (): Buffer => {
+    const explicit = process.env.SCOPE_GUARD_CHECKPOINT_SECRET;
+    if (explicit && explicit.length >= 16) {
+      return Buffer.from(explicit, 'utf8');
+    }
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'SCOPE_GUARD_CHECKPOINT_SECRET (min 16 chars) must be set in production'
+      );
+    }
+    const authSecret = process.env.SCOPE_GUARD_AUTH_SECRET;
+    if (authSecret && authSecret.length >= 16) {
+      return Buffer.from(
+        crypto.hkdfSync(
+          'sha256',
+          Buffer.from(authSecret, 'utf8'),
+          Buffer.from('cordon-checkpoint-v1', 'utf8'),
+          Buffer.from('checkpoint-hmac', 'utf8'),
+          32
+        )
+      );
+    }
+    const devKeyPath = path.join(path.dirname(checkpointPath), '.checkpoint-key');
+    fs.mkdirSync(path.dirname(devKeyPath), { recursive: true, mode: 0o700 });
+    if (fs.existsSync(devKeyPath)) {
+      return Buffer.from(fs.readFileSync(devKeyPath, 'utf8').trim(), 'hex');
+    }
+    const generated = crypto.randomBytes(32);
+    fs.writeFileSync(devKeyPath, generated.toString('hex'), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    return generated;
+  };
+  const checkpointSecret = resolveCheckpointSecret();
   const checkpointAnchor = createFileCheckpointAnchor({
     filePath: checkpointPath,
     secret: checkpointSecret,
@@ -111,6 +145,9 @@ export function getRuntime(): ScopeGuardRuntime {
       engagements.get(engagementId)?.status ?? null,
   });
 
+  const runs = createRunRepo(db);
+  runs.reapStaleRuns(Date.now() - 5 * 60 * 1000);
+
   const runtime: ScopeGuardRuntime = {
     audit,
     approvals,
@@ -118,7 +155,8 @@ export function getRuntime(): ScopeGuardRuntime {
     engagements,
     memberships: createMembershipRepo(db),
     scopes: createScopeVersionRepo(db),
-    runs: createRunRepo(db),
+    runs,
+    revokedSessions: createSessionRevocationRepo(db),
     checkpointAnchor,
   };
 

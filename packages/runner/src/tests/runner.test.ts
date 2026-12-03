@@ -454,4 +454,78 @@ describe('runner & broker', () => {
       await brokerServer.close();
     }
   });
+
+  it('buildSandboxEnv rejects overrides to protected proxy, broker, and loader variables', () => {
+    for (const key of [
+      'PATH',
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'SCOPE_GUARD_BROKER_TOKEN',
+      'LD_PRELOAD',
+      'NODE_OPTIONS',
+    ]) {
+      expect(() =>
+        buildSandboxEnv({
+          proxyUrl: 'http://127.0.0.1:8080',
+          brokerUrl: 'http://127.0.0.1:8081',
+          brokerToken: 'secret',
+          extraEnv: { [key]: 'evil' },
+        })
+      ).toThrow(/protected sandbox environment variable/);
+    }
+  });
+
+  it('broker enforces per-run maxAuthorizeCalls rate limit', async () => {
+    const { gate, scope } = await setupGateAndAudit();
+    const proxy = await startEgressProxy({
+      runId: 'run-rl',
+      allowDeniedRanges: true,
+    });
+    try {
+      const broker = createConnectionBroker({
+        gate,
+        scope,
+        engagementId: ENG_ID,
+        actor: RUNNER_ACTOR,
+        toolClass: 'active-light',
+        proxy,
+        maxAuthorizeCalls: 2,
+      });
+
+      const first = await broker.authorize('http://api.example.test:80/');
+      const second = await broker.authorize('http://api.example.test:80/');
+      const third = await broker.authorize('http://api.example.test:80/');
+      expect(first.allowed).toBe(true);
+      expect(second.allowed).toBe(true);
+      expect(third).toEqual({
+        allowed: false,
+        reasons: ['BROKER_RATE_LIMIT'],
+        audited: false,
+      });
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('executeRun fails closed when requireIsolation is true without wrapCommand', async () => {
+    const { audit, gate, scope } = await setupGateAndAudit();
+    await expect(
+      executeRun({
+        engagementId: ENG_ID,
+        actor: RUNNER_ACTOR,
+        tool: 'probe',
+        toolClass: 'active-light',
+        target: 'http://api.example.test:80/',
+        scope,
+        gate,
+        audit,
+        requireIsolation: true,
+        task: {
+          kind: 'process',
+          command: process.execPath,
+          args: ['-e', 'process.exit(0)'],
+        },
+      })
+    ).rejects.toThrow(/Process isolation wrapper/);
+  });
 });

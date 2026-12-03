@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import {
@@ -63,6 +64,8 @@ export interface EgressProxyOptions {
   readonly host?: string;
   /** Bind port. Defaults to `0` (ephemeral). */
   readonly port?: number;
+  /** Optional Unix domain socket path instead of TCP host:port. */
+  readonly socketPath?: string;
   /** Upstream TCP connect timeout in milliseconds. Defaults to `5000`. */
   readonly connectTimeoutMs?: number;
   /** Socket idle timeout in milliseconds. Defaults to `30000`. */
@@ -90,6 +93,7 @@ export interface ProxyAddress {
 
 export interface EgressProxy {
   readonly address: ProxyAddress | null;
+  readonly socketPath: string | null;
   readonly url: string | null;
   start(): Promise<ProxyAddress>;
   close(): Promise<void>;
@@ -789,8 +793,12 @@ export function createEgressProxy(
     get address() {
       return listeningAddress;
     },
+    get socketPath() {
+      return listeningAddress !== null ? (options.socketPath ?? null) : null;
+    },
     get url() {
       if (listeningAddress === null) return null;
+      if (options.socketPath !== undefined) return 'http://localhost';
       const hostStr = listeningAddress.host.includes(':')
         ? `[${listeningAddress.host}]`
         : listeningAddress.host;
@@ -807,6 +815,16 @@ export function createEgressProxy(
         };
         const onListening = () => {
           server.off('error', onError);
+          if (options.socketPath !== undefined) {
+            try {
+              fs.chmodSync(options.socketPath, 0o600);
+            } catch {
+              // ignore
+            }
+            listeningAddress = { host: 'localhost', port: 0 };
+            resolve(listeningAddress);
+            return;
+          }
           const addr = server.address();
           if (addr === null || typeof addr === 'string') {
             reject(new Error('Unexpected proxy server address'));
@@ -817,7 +835,11 @@ export function createEgressProxy(
         };
         server.once('error', onError);
         server.once('listening', onListening);
-        server.listen(bindPort, bindHost);
+        if (options.socketPath !== undefined) {
+          server.listen(options.socketPath);
+        } else {
+          server.listen(bindPort, bindHost);
+        }
       });
     },
     close(): Promise<void> {
@@ -828,11 +850,21 @@ export function createEgressProxy(
           socket.destroy();
         }
         activeSockets.clear();
-        if (!server.listening) {
+        const cleanupSocket = () => {
+          if (options.socketPath !== undefined) {
+            try {
+              fs.unlinkSync(options.socketPath);
+            } catch {
+              // ignore
+            }
+          }
           resolve();
+        };
+        if (!server.listening) {
+          cleanupSocket();
           return;
         }
-        server.close(() => resolve());
+        server.close(() => cleanupSocket());
       });
     },
     allow: entry => allowlist.add(entry),

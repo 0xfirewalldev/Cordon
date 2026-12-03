@@ -168,6 +168,23 @@ export function createRunRepo(db: DatabaseSync) {
      WHERE r.engagement_id = ?
      ORDER BY c.timestamp ASC, c.seq ASC`
   );
+  const countActiveGlobalStmt = db.prepare(
+    `SELECT COUNT(*) AS cnt FROM runs WHERE status = 'running'`
+  );
+  const countActiveByEngStmt = db.prepare(
+    `SELECT COUNT(*) AS cnt FROM runs WHERE engagement_id = ? AND status = 'running'`
+  );
+  const countRecentByEngStmt = db.prepare(
+    `SELECT COUNT(*) AS cnt FROM runs WHERE engagement_id = ? AND started_at >= ?`
+  );
+  const reapStaleRunsStmt = db.prepare(
+    `UPDATE runs
+     SET status = 'timed_out',
+         exit_code = 1,
+         finished_at = ?,
+         output_text = ?
+     WHERE status = 'running' AND started_at < ?`
+  );
 
   const mapRun = (row: Record<string, unknown>): StoredRun => ({
     id: row.id as string,
@@ -309,6 +326,32 @@ export function createRunRepo(db: DatabaseSync) {
         >
       ).map(mapConn);
     },
+    countActiveGlobal(): number {
+      const row = countActiveGlobalStmt.get() as { cnt: number } | undefined;
+      return row?.cnt ?? 0;
+    },
+    countActiveByEngagement(engagementId: string): number {
+      const row = countActiveByEngStmt.get(engagementId) as
+        | { cnt: number }
+        | undefined;
+      return row?.cnt ?? 0;
+    },
+    countRecentByEngagement(engagementId: string, sinceMs: number): number {
+      const row = countRecentByEngStmt.get(engagementId, sinceMs) as
+        | { cnt: number }
+        | undefined;
+      return row?.cnt ?? 0;
+    },
+    reapStaleRuns(cutoffMs: number, finishedAt = Date.now()): number {
+      const res = reapStaleRunsStmt.run(
+        finishedAt,
+        JSON.stringify({
+          error: 'Run reaped after process restart or timeout',
+        }),
+        cutoffMs
+      );
+      return Number(res.changes ?? 0);
+    },
   };
 }
 
@@ -391,6 +434,30 @@ export function createMembershipRepo(db: DatabaseSync) {
           engagement_id: string;
         }>
       ).map((r) => r.engagement_id);
+    },
+  };
+}
+
+export function createSessionRevocationRepo(db: DatabaseSync) {
+  const insertStmt = db.prepare(
+    `INSERT OR IGNORE INTO revoked_sessions (jti, expires_at) VALUES (?, ?)`
+  );
+  const checkStmt = db.prepare(
+    `SELECT 1 FROM revoked_sessions WHERE jti = ? LIMIT 1`
+  );
+  const pruneStmt = db.prepare(
+    `DELETE FROM revoked_sessions WHERE expires_at <= ?`
+  );
+
+  return {
+    revoke(jti: string, expiresAt: number): void {
+      insertStmt.run(jti, expiresAt);
+    },
+    isRevoked(jti: string): boolean {
+      return checkStmt.get(jti) !== undefined;
+    },
+    prune(now = Date.now()): void {
+      pruneStmt.run(now);
     },
   };
 }

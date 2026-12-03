@@ -30,6 +30,7 @@ export type RunStatus = 'succeeded' | 'failed' | 'cancelled' | 'timed_out';
 export interface RunCallbackContext {
   readonly runId: string;
   readonly proxyUrl: string;
+  readonly proxySocketPath?: string;
   readonly proxyToken: string;
   readonly brokerUrl: string;
   readonly brokerToken: string;
@@ -52,6 +53,7 @@ export type RunTask<T = unknown> =
         command: string,
         args: readonly string[]
       ) => { readonly command: string; readonly args: readonly string[] };
+      readonly allowUnisolatedExperimental?: boolean;
     }
   | {
       readonly kind: 'callback';
@@ -72,6 +74,8 @@ export interface ExecuteRunOptions<T = unknown> {
   readonly onConnection?: (entry: ConnectionLogEntry) => void;
   readonly now?: () => number;
   readonly brokerSocketPath?: string;
+  readonly proxySocketPath?: string;
+  readonly requireIsolation?: boolean;
   readonly deadlineMs?: number;
   readonly signal?: AbortSignal;
   readonly deniedPorts?: readonly number[];
@@ -113,6 +117,19 @@ export async function executeRun<T = unknown>(
   const parsed = parseTarget(options.target);
   if (!parsed.ok) {
     throw new RangeError(`Invalid run target: ${options.target}`);
+  }
+
+  const requireIsolation =
+    options.requireIsolation ?? process.env.NODE_ENV === 'production';
+  if (
+    options.task.kind === 'process' &&
+    requireIsolation &&
+    !options.task.wrapCommand &&
+    !options.task.allowUnisolatedExperimental
+  ) {
+    throw new Error(
+      'Process isolation wrapper (wrapCommand) is required when requireIsolation is enabled'
+    );
   }
 
   const auditTarget = {
@@ -167,6 +184,9 @@ export async function executeRun<T = unknown>(
       authToken: proxyToken,
       allowlist: [],
       signal: runController.signal,
+      ...(options.proxySocketPath !== undefined
+        ? { socketPath: options.proxySocketPath }
+        : {}),
       ...(options.deniedPorts !== undefined
         ? { deniedPorts: options.deniedPorts }
         : {}),
@@ -201,6 +221,7 @@ export async function executeRun<T = unknown>(
     const env = buildSandboxEnv({
       proxyUrl,
       proxyToken,
+      ...(proxy.socketPath !== null ? { proxySocketPath: proxy.socketPath } : {}),
       brokerUrl: brokerServer.url,
       brokerToken: brokerServer.token,
       ...(brokerServer.socketPath !== undefined
@@ -212,11 +233,21 @@ export async function executeRun<T = unknown>(
     });
 
     if (options.task.kind === 'callback') {
-      const client = createPinnedClient({ broker, proxyUrl, proxyToken });
+      const client = createPinnedClient({
+        broker,
+        proxyUrl,
+        proxyToken,
+        ...(proxy.socketPath !== null
+          ? { proxySocketPath: proxy.socketPath }
+          : {}),
+      });
       try {
         callbackResult = await options.task.run({
           runId,
           proxyUrl,
+          ...(proxy.socketPath !== null
+            ? { proxySocketPath: proxy.socketPath }
+            : {}),
           proxyToken,
           brokerUrl: brokerServer.url,
           brokerToken: brokerServer.token,

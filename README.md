@@ -93,26 +93,29 @@ Cordon is organized as an npm workspaces monorepo (`apps/*` and `packages/*`) us
 
 ### UI (`CordonDashboard.tsx`)
 
-- **Actor Switcher**: Toggle between `alice` and `bob` in the UI to test two-person scope creation and approval workflows.
+- **Operator Authentication**: Sign in with a Bearer token (`SCOPE_GUARD_TOKENS` or signed `sg1.*` session token) exchanged for an `HttpOnly`, `SameSite=Strict` `sg_session` cookie via `POST /api/auth/session`.
 - **Tabs**:
-  - `scope`: Create draft scope versions (`domain`, `wildcard`, `ip`, `cidr` rules with `include`/`exclude` effects) and approve pending versions as a second user.
-  - `run`: Select a tool (`http-probe`, `http-head`, `port-check`), enter a target, execute a gated run, and inspect run output + per-connection proxy logs.
-  - `audit`: Inspect the full hash-chained audit trail and live `verifyChain()` status.
-  - `report`: View aggregated engagement metrics and download the Markdown report (`?format=markdown`).
+  - `scope`: Build multi-rule scope versions (`include`/`exclude` with `domain`, `wildcard`, `ip`, `cidr` and configurable validity window) and approve pending versions under two-person enforcement.
+  - `run`: Select a tool (`http-probe`, `http-head`, `port-check`), enter a target, execute a gated run, and inspect formatted output.
+  - `members`: View engagement members and assign `lead`, `approver`, or `tester` roles.
+  - `audit`: Inspect the Egress Proxy connection log and expandable hash-chained audit records with live `verifyChain()` status.
+  - `report`: View summary metrics, preview the Markdown report inline, and download it (`?format=markdown`).
 
 ### REST API Routes
 
-All routes are served under [`apps/web/app/api/engagements/`](./apps/web/app/api/engagements/):
+All routes require authentication (except `DELETE /api/auth/session`), `Host`/`Origin` allowlist validation, and `Content-Type: application/json` on state-changing requests:
 
 | Method & Path | Handler | Description |
 | :--- | :--- | :--- |
-| `GET /api/engagements` | [`engagements/route.ts`](./apps/web/app/api/engagements/route.ts) | List all engagements. |
-| `POST /api/engagements` | [`engagements/route.ts`](./apps/web/app/api/engagements/route.ts) | Create a new engagement in `draft` status (`CreateEngagementInput`). |
-| `GET /api/engagements/[id]` | [`engagements/[id]/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/route.ts) | Fetch engagement details, scope versions (with approval status), audit records, `verifyChain` result, runs, and connection logs. |
-| `POST /api/engagements/[id]/scopes` | [`scopes/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/scopes/route.ts) | Hash, compile, persist, and audit (`scope_version_created`) a new `ScopeVersion`. |
-| `POST /api/engagements/[id]/scopes/[scopeId]/approve` | [`approve/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/scopes/%5BscopeId%5D/approve/route.ts) | Enforce two-person approval (returns `403` if approver equals creator), append `scope_version_approved`, and transition `draft` engagements to `active`. |
-| `POST /api/engagements/[id]/runs` | [`runs/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/runs/route.ts) | Validate target & tool requirements, load the latest approved scope, execute `executeRun()`, and persist run & connection logs. |
-| `GET /api/engagements/[id]/report` | [`report/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/report/route.ts) | Return the verified `EngagementReport` as JSON, or as a downloadable `.md` attachment with `?format=markdown`. |
+| `GET/POST/DELETE /api/auth/session` | [`session/route.ts`](./apps/web/app/api/auth/session/route.ts) | Inspect current actor, exchange Bearer token for `sg_session` cookie (max 24h lifetime), or revoke/clear session. |
+| `GET /api/engagements` | [`engagements/route.ts`](./apps/web/app/api/engagements/route.ts) | List engagements where the authenticated actor holds a role. |
+| `POST /api/engagements` | [`engagements/route.ts`](./apps/web/app/api/engagements/route.ts) | Create a new engagement in `draft` status (`CreateEngagementInput`) and assign creator as `lead`. |
+| `GET/PATCH /api/engagements/[id]` | [`engagements/[id]/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/route.ts) | Fetch engagement details, roles, members, scopes, audit records, runs, and logs; `PATCH` transitions status (`active`/`paused`/`closed`) for `lead`. |
+| `GET/POST/DELETE /api/engagements/[id]/members` | [`members/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/members/route.ts) | List members, assign roles (`lead`/`approver`/`tester`), or revoke roles (audited via `engagement_member_changed`). |
+| `POST /api/engagements/[id]/scopes` | [`scopes/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/scopes/route.ts) | Audit (`scope_version_created`), hash, compile, and persist a new `ScopeVersion` (max 90-day window). |
+| `POST /api/engagements/[id]/scopes/[scopeId]/approve` | [`approve/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/scopes/%5BscopeId%5D/approve/route.ts) | Enforce `approver` role, two-person rule (`actor.id !== createdBy.id`), non-expired/non-rollback checks, and transition `draft` → `active`. |
+| `POST /api/engagements/[id]/runs` | [`runs/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/runs/route.ts) | Enforce `tester` role & `active` status, rate/concurrency limits, run `executeRun()` (or `?async=true`), and persist run & connection logs. |
+| `GET /api/engagements/[id]/report` | [`report/route.ts`](./apps/web/app/api/engagements/%5Bid%5D/report/route.ts) | Return the anchor-verified `EngagementReport` as JSON, or as a downloadable `.md` attachment with `?format=markdown`. |
 
 ---
 
@@ -146,7 +149,7 @@ See [`infra/README.md`](./infra/README.md) for isolation primitives that make pr
 
 ### Prerequisites
 
-- **Node.js 26+** (required for built-in `node:sqlite` and aligned with `runner.Dockerfile` `node:26-slim`; verified on Node `v26.13.0`)
+- **Node.js `>=22.13.0 <27.0.0`** (required for built-in `node:sqlite`; verified on Node `v26.13.0`)
 - **npm** (workspaces)
 
 ### Install & Run the Web Dashboard
@@ -156,8 +159,14 @@ npm install
 npm run dev -w apps/web
 ```
 
-Optional environment variables for `apps/web`:
+Environment variables for `apps/web`:
+- `SCOPE_GUARD_AUTH_SECRET`: HMAC secret (min 16 chars; **required in production**) for `sg_session` cookies.
+- `SCOPE_GUARD_CHECKPOINT_SECRET`: Dedicated HMAC secret (min 16 chars; **required in production**) for external audit checkpoint anchoring.
+- `SCOPE_GUARD_TOKENS`: JSON map of static operator Bearer tokens, e.g. `'{"alice-token":{"id":"alice","kind":"user"}}'`.
+- `SCOPE_GUARD_ALLOWED_HOSTS`: Comma-separated `Host`/`Origin` allowlist (**required in production**; defaults to localhost/127.0.0.1 in dev).
+- `SCOPE_GUARD_DNS_SERVERS`: Optional comma-separated DNS servers for `createDnsResolver`.
 - `SCOPE_GUARD_DB_PATH`: Path to the SQLite database file (defaults to `.data/scope-guard.db`, or `:memory:` for ephemeral runs).
+- `SCOPE_GUARD_CHECKPOINT_PATH`: Path to the append-only signed checkpoint log (defaults to `<dbPath>.checkpoints.jsonl`).
 
 ### Running Tests & Typechecks
 

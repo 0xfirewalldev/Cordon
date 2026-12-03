@@ -40,6 +40,13 @@ export async function POST(
       return NextResponse.json({ error: authz.error }, { status: authz.status });
     }
 
+    if (engagement.status === 'closed') {
+      return NextResponse.json(
+        { error: 'Closed engagements cannot be modified' },
+        { status: 409 }
+      );
+    }
+
     let body: unknown;
     try {
       body = await req.json();

@@ -38,6 +38,8 @@ export interface PinnedClientOptions {
   readonly broker: ConnectionBroker;
   /** Proxy URL (e.g. `http://127.0.0.1:54321`). Falls back to `auth.proxyUrl`. */
   readonly proxyUrl?: string;
+  /** Optional Unix domain socket path for the egress proxy. */
+  readonly proxySocketPath?: string;
   /** Per-run proxy authentication token sent as Proxy-Authorization. */
   readonly proxyToken?: string;
   /** Default maximum response body bytes (defaults to 1 MiB). */
@@ -122,7 +124,7 @@ function readHttpResponse(
 }
 
 function openConnectTunnel(
-  proxy: { host: string; port: number },
+  proxy: { host: string; port: number; socketPath?: string },
   authority: string,
   timeoutMs?: number,
   proxyToken?: string,
@@ -130,8 +132,9 @@ function openConnectTunnel(
 ): Promise<import('node:net').Socket> {
   return new Promise((resolve, reject) => {
     const req = http.request({
-      host: proxy.host,
-      port: proxy.port,
+      ...(proxy.socketPath !== undefined
+        ? { socketPath: proxy.socketPath }
+        : { host: proxy.host, port: proxy.port }),
       method: 'CONNECT',
       path: authority,
       ...(proxyToken !== undefined
@@ -192,7 +195,12 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
 
       const pinnedIp = auth.ips[0]!;
       const port = auth.port;
-      const proxy = parseProxyEndpoint(resolvedProxyUrl);
+      const proxy = {
+        ...parseProxyEndpoint(resolvedProxyUrl),
+        ...(options.proxySocketPath !== undefined
+          ? { socketPath: options.proxySocketPath }
+          : {}),
+      };
       const ipAuthorityHost = formatAuthorityHost(pinnedIp);
       const hostHeader = formatHostHeader(auth.host, port, parsedUrl.protocol);
       const path = `${parsedUrl.pathname}${parsedUrl.search}`;
@@ -218,8 +226,9 @@ export function createPinnedClient(options: PinnedClientOptions): PinnedClient {
           (resolve, reject) => {
             const req = http.request(
               {
-                host: proxy.host,
-                port: proxy.port,
+                ...(proxy.socketPath !== undefined
+                  ? { socketPath: proxy.socketPath }
+                  : { host: proxy.host, port: proxy.port }),
                 method,
                 path: `http://${ipAuthorityHost}:${port}${path}`,
                 headers: proxyHeaders,

@@ -1,6 +1,7 @@
 export {
   AuthFailurePayload,
   DecisionPayload,
+  EngagementMemberChangedPayload,
   EngagementStatusChangedPayload,
   RunFinishedPayload,
   RunStartedPayload,

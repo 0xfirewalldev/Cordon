@@ -474,4 +474,30 @@ describe('egress-proxy', () => {
     });
     expect(authedHttp.statusCode).toBe(200);
   });
+
+  it('blocks CGNAT/Alibaba metadata, ULA/AWS IPv6 IMDS, 6to4, Teredo, reserved, IETF, and Azure wireserver ranges', async () => {
+    const targets = [
+      '100.100.100.200:80',
+      '[fd00:ec2::254]:80',
+      '[2002::1]:80',
+      '[2001::1]:80',
+      '240.0.0.1:80',
+      '192.0.0.1:80',
+      '168.63.129.16:80',
+    ];
+    const proxy = trackProxy(
+      await startEgressProxy({
+        allowlist: targets,
+      })
+    );
+
+    for (const target of targets) {
+      const res = await sendConnectViaProxy(proxy.address!.port, target);
+      expect(res.statusCode).toBe(403);
+      res.socket.destroy();
+    }
+    expect(proxy.getLogs().every(l => l.reason === 'DENIED_BY_POLICY')).toBe(
+      true
+    );
+  });
 });

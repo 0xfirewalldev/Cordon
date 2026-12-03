@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 
 /**
- * Wraps a command in an isolated Linux network namespace via `unshare`
- * (`--user --map-root-user --net`), removing all external interfaces and routes.
+ * Wraps a command in an isolated Linux user, PID, and network namespace via `unshare`
+ * (`--user --map-root-user --net --pid --mount-proc --fork`), removing all external
+ * interfaces/routes and hiding host `/proc` entries.
  */
 export function createNetnsWrapCommand(): (
   command: string,
@@ -10,13 +11,45 @@ export function createNetnsWrapCommand(): (
 ) => { readonly command: string; readonly args: readonly string[] } {
   return (command, args) => ({
     command: 'unshare',
-    args: ['--user', '--map-root-user', '--net', '--', command, ...args],
+    args: [
+      '--user',
+      '--map-root-user',
+      '--net',
+      '--pid',
+      '--mount-proc',
+      '--fork',
+      '--',
+      command,
+      ...args,
+    ],
   });
 }
+
+const PROTECTED_SANDBOX_ENV_KEYS = new Set([
+  'PATH',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+  'SCOPE_GUARD_PROXY_URL',
+  'SCOPE_GUARD_PROXY_TOKEN',
+  'SCOPE_GUARD_PROXY_SOCKET',
+  'SCOPE_GUARD_BROKER_URL',
+  'SCOPE_GUARD_BROKER_TOKEN',
+  'SCOPE_GUARD_BROKER_SOCKET',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'NODE_OPTIONS',
+]);
 
 export interface SandboxEnvOptions {
   readonly proxyUrl: string;
   readonly proxyToken?: string;
+  readonly proxySocketPath?: string;
   readonly brokerUrl: string;
   readonly brokerToken: string;
   readonly brokerSocketPath?: string;
@@ -37,15 +70,30 @@ function withProxyCredentials(proxyUrl: string, token?: string): string {
 /**
  * Builds a minimal, scrubbed environment for a sandboxed runner process.
  * Host secrets are excluded; proxy and broker coordinates are injected.
+ * Rejects overrides to protected proxy/broker/loader variables.
  */
 export function buildSandboxEnv(
   options: SandboxEnvOptions
 ): Record<string, string> {
+  if (options.extraEnv) {
+    for (const key of Object.keys(options.extraEnv)) {
+      if (
+        PROTECTED_SANDBOX_ENV_KEYS.has(key) ||
+        PROTECTED_SANDBOX_ENV_KEYS.has(key.toUpperCase())
+      ) {
+        throw new Error(
+          `Cannot override protected sandbox environment variable: ${key}`
+        );
+      }
+    }
+  }
+
   const authedProxyUrl = withProxyCredentials(
     options.proxyUrl,
     options.proxyToken
   );
   return {
+    ...options.extraEnv,
     PATH: options.path ?? process.env.PATH ?? '',
     HTTP_PROXY: authedProxyUrl,
     HTTPS_PROXY: authedProxyUrl,
@@ -55,12 +103,14 @@ export function buildSandboxEnv(
     ...(options.proxyToken !== undefined
       ? { SCOPE_GUARD_PROXY_TOKEN: options.proxyToken }
       : {}),
+    ...(options.proxySocketPath !== undefined
+      ? { SCOPE_GUARD_PROXY_SOCKET: options.proxySocketPath }
+      : {}),
     SCOPE_GUARD_BROKER_URL: options.brokerUrl,
     SCOPE_GUARD_BROKER_TOKEN: options.brokerToken,
     ...(options.brokerSocketPath !== undefined
       ? { SCOPE_GUARD_BROKER_SOCKET: options.brokerSocketPath }
       : {}),
-    ...options.extraEnv,
   };
 }
 
@@ -107,10 +157,12 @@ export function spawnSandboxedProcess(
     : { command: options.command, args: baseArgs };
 
   return new Promise((resolve, reject) => {
+    const useProcessGroup = process.platform !== 'win32';
     const child = spawn(wrapped.command, [...wrapped.args], {
       cwd: options.cwd,
       env: { ...options.env } as NodeJS.ProcessEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: useProcessGroup,
     });
 
     const stdoutChunks: Buffer[] = [];
@@ -139,13 +191,25 @@ export function spawnSandboxedProcess(
       stderrBytes += slice.length;
     });
 
+    const signalProcessTree = (sig: NodeJS.Signals) => {
+      if (useProcessGroup && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, sig);
+          return;
+        } catch {
+          // fallback to direct child kill
+        }
+      }
+      child.kill(sig);
+    };
+
     const terminate = () => {
       if (!child.killed && child.exitCode === null) {
-        child.kill('SIGTERM');
+        signalProcessTree('SIGTERM');
         if (killTimer === undefined) {
           killTimer = setTimeout(() => {
             if (child.exitCode === null) {
-              child.kill('SIGKILL');
+              signalProcessTree('SIGKILL');
             }
           }, killGraceMs);
           killTimer.unref?.();

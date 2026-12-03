@@ -2,9 +2,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  DELETE as deleteSession,
+  GET as getSession,
+  POST as postSession,
+} from '../../auth/session/route';
 import { GET as listEngagements, POST as createEngagement } from '../route';
 import { GET as getEngagement, PATCH as patchEngagement } from '../[id]/route';
-import { POST as assignMember } from '../[id]/members/route';
+import {
+  DELETE as revokeMember,
+  POST as assignMember,
+} from '../[id]/members/route';
 import { GET as getReport } from '../[id]/report/route';
 import { POST as startRun } from '../[id]/runs/route';
 import { POST as createScope } from '../[id]/scopes/route';
@@ -293,5 +301,113 @@ describe('web API routes security & workflow', () => {
       report: { auditChain: { valid: boolean } };
     };
     expect(report.auditChain.valid).toBe(true);
+
+    // 9. Lead cannot self-grant approver, cannot revoke last lead, and closed blocks mutations
+    const selfApprover = await assignMember(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/members`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: { actor: { kind: 'user', id: 'alice' }, role: 'approver' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(selfApprover.status).toBe(403);
+
+    const revokeLastLead = await revokeMember(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/members`, {
+        method: 'DELETE',
+        token: 'token-alice',
+        body: { actor: { kind: 'user', id: 'alice' }, role: 'lead' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(revokeLastLead.status).toBe(409);
+
+    const closeRes = await patchEngagement(
+      makeReq(`http://localhost:3000/api/engagements/${engId}`, {
+        method: 'PATCH',
+        token: 'token-alice',
+        body: { status: 'closed', reason: 'done' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(closeRes.status).toBe(200);
+
+    const scopeAfterClose = await createScope(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/scopes`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: {
+          notBefore: now - 60_000,
+          notAfter: now + 3_600_000,
+          rules: [
+            {
+              id: 'r-closed',
+              effect: 'include',
+              targetType: 'domain',
+              pattern: 'example.com',
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(scopeAfterClose.status).toBe(409);
+  });
+
+  it('returns 401 on malformed or duplicate session cookies and revokes sessions on DELETE', async () => {
+    const malformedRes = await getSession(
+      new Request('http://localhost:3000/api/auth/session', {
+        headers: {
+          host: 'localhost:3000',
+          cookie: 'sg_session=%E0%A4%A',
+        },
+      })
+    );
+    expect(malformedRes.status).toBe(401);
+
+    const dupRes = await getSession(
+      new Request('http://localhost:3000/api/auth/session', {
+        headers: {
+          host: 'localhost:3000',
+          cookie: 'sg_session=one; sg_session=two',
+        },
+      })
+    );
+    expect(dupRes.status).toBe(401);
+
+    const loginRes = await postSession(
+      makeReq('http://localhost:3000/api/auth/session', {
+        method: 'POST',
+        token: 'token-alice',
+        body: {},
+      })
+    );
+    expect(loginRes.status).toBe(200);
+    const setCookie = loginRes.headers.get('set-cookie') ?? '';
+    const cookiePair = setCookie.split(';')[0]!;
+    expect(cookiePair).toContain('sg_session=');
+
+    const delRes = await deleteSession(
+      new Request('http://localhost:3000/api/auth/session', {
+        method: 'DELETE',
+        headers: {
+          host: 'localhost:3000',
+          'content-type': 'application/json',
+          cookie: cookiePair,
+        },
+      })
+    );
+    expect(delRes.status).toBe(200);
+
+    const afterRevoke = await getSession(
+      new Request('http://localhost:3000/api/auth/session', {
+        headers: {
+          host: 'localhost:3000',
+          cookie: cookiePair,
+        },
+      })
+    );
+    expect(afterRevoke.status).toBe(401);
   });
 });

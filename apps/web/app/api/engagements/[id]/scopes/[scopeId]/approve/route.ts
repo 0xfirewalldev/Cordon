@@ -42,6 +42,13 @@ export async function POST(
       return NextResponse.json({ error: authz.error }, { status: authz.status });
     }
 
+    if (engagement.status === 'closed') {
+      return NextResponse.json(
+        { error: 'Closed engagements cannot be modified' },
+        { status: 409 }
+      );
+    }
+
     const scopeVersion = rt.scopes.get(scopeId);
     if (!scopeVersion || scopeVersion.engagementId !== id) {
       return NextResponse.json(
@@ -124,7 +131,6 @@ export async function POST(
 
     if (engagement.status === 'draft') {
       const now = Date.now();
-      rt.engagements.updateStatus(id, 'active', now);
       const statusAudited = await rt.audit.append({
         engagementId: id,
         actor: auth.actor,
@@ -145,6 +151,7 @@ export async function POST(
           { status: 500 }
         );
       }
+      rt.engagements.updateStatus(id, 'active', now);
     }
 
     return NextResponse.json({

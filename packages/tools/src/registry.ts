@@ -107,8 +107,9 @@ export const portCheckTool: ToolDefinition = {
     const started = Date.now();
     const reachable = await new Promise<boolean>((resolve, reject) => {
       const req = http.request({
-        host: proxyUrl.hostname,
-        port: Number(proxyUrl.port),
+        ...(ctx.proxySocketPath !== undefined
+          ? { socketPath: ctx.proxySocketPath }
+          : { host: proxyUrl.hostname, port: Number(proxyUrl.port) }),
         method: 'CONNECT',
         path: authority,
         headers: {

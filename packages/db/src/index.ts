@@ -5,6 +5,7 @@ export {
   createMembershipRepo,
   createRunRepo,
   createScopeVersionRepo,
+  createSessionRevocationRepo,
 } from './repositories';
 export type {
   EngagementRole,

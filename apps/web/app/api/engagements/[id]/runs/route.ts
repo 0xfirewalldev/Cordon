@@ -125,7 +125,7 @@ export async function POST(
       );
     }
 
-    const slot = acquireRunSlot(id);
+    const slot = acquireRunSlot(id, rt);
     if (!slot.ok) {
       return NextResponse.json({ error: slot.error }, { status: slot.status });
     }
@@ -138,7 +138,7 @@ export async function POST(
 
     const executeJob = async () => {
       let toolOutput: ToolOutput | undefined;
-      let errorMessage: string | undefined;
+      let runFailed = false;
       try {
         const runResult = await executeRun<ToolOutput>({
           runId,
@@ -151,6 +151,25 @@ export async function POST(
           gate: rt.gate,
           audit: rt.audit,
           deadlineMs: 30_000,
+          onDenylistOverride: (info) => {
+            console.warn(
+              `[api:runs.POST] Denylist override invoked for ${info.ip}:${info.port} (${info.label}) on engagement ${id}`
+            );
+            void rt.audit.append({
+              engagementId: id,
+              actor: auth.actor,
+              type: 'decision',
+              payload: {
+                target: { host: info.ip, port: info.port },
+                toolClass: tool.toolClass,
+                allowed: true,
+                reasons: [`DENYLIST_OVERRIDE:${info.label}`],
+                matchedRuleIds: [],
+                scopeVersionHash: activeScope.hash,
+                evaluatedAt: Date.now(),
+              },
+            });
+          },
           task: {
             kind: 'callback',
             run: async (ctx) => {
@@ -159,7 +178,8 @@ export async function POST(
                 toolOutput = out;
                 return out;
               } catch (err) {
-                errorMessage = err instanceof Error ? err.message : String(err);
+                runFailed = true;
+                console.error(`[api:runs.POST] Run ${runId} tool error:`, err);
                 throw err;
               }
             },
@@ -170,8 +190,8 @@ export async function POST(
         const outputText =
           toolOutput !== undefined
             ? JSON.stringify(toolOutput)
-            : errorMessage !== undefined
-              ? JSON.stringify({ error: errorMessage })
+            : runFailed
+              ? JSON.stringify({ error: 'Run execution failed' })
               : undefined;
 
         if (!runResult.auditedFinish) {
@@ -183,7 +203,7 @@ export async function POST(
         return {
           runResult,
           toolOutput,
-          errorMessage,
+          runFailed,
           finishedAt,
           outputText,
         };
@@ -284,7 +304,7 @@ export async function POST(
         auditedFinish: res.runResult.auditedFinish,
         output:
           res.toolOutput ??
-          (res.errorMessage ? { error: res.errorMessage } : null),
+          (res.runFailed ? { error: 'Run execution failed' } : null),
         connectionLogs: res.runResult.connectionLogs,
       },
     });

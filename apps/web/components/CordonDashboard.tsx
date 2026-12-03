@@ -306,6 +306,28 @@ export function CordonDashboard() {
   }, []);
 
   useEffect(() => {
+    const syncSession = () => {
+      fetch('/api/auth/session')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          const nextActor: Actor | null = data?.actor ?? null;
+          setSessionActor((prev) => {
+            if (prev?.id === nextActor?.id && prev?.kind === nextActor?.kind) {
+              return prev;
+            }
+            setDetail(null);
+            return nextActor;
+          });
+        })
+        .catch(() => {
+          /* ignore */
+        });
+    };
+    window.addEventListener('focus', syncSession);
+    return () => window.removeEventListener('focus', syncSession);
+  }, []);
+
+  useEffect(() => {
     if (!selectedId || !sessionActor) return;
     let ignore = false;
     setReportSummary(null);

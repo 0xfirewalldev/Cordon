@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   AuthFailurePayload,
   DecisionPayload,
+  EngagementMemberChangedPayload,
   EngagementStatusChangedPayload,
   RunFinishedPayload,
   RunStartedPayload,
@@ -73,6 +74,10 @@ const engagementStatusChanged = variant(
 const runStarted = variant('run_started', RunStartedPayload);
 const runFinished = variant('run_finished', RunFinishedPayload);
 const authFailure = variant('auth_failure', AuthFailurePayload);
+const engagementMemberChanged = variant(
+  'engagement_member_changed',
+  EngagementMemberChangedPayload,
+);
 
 /** What a caller hands to the log. Carries no seq, timestamp or hashes. */
 export const AuditEvent = z.discriminatedUnion('type', [
@@ -80,6 +85,7 @@ export const AuditEvent = z.discriminatedUnion('type', [
   scopeVersionCreated.event,
   scopeVersionApproved.event,
   engagementStatusChanged.event,
+  engagementMemberChanged.event,
   runStarted.event,
   runFinished.event,
   authFailure.event,
@@ -97,6 +103,7 @@ export const AuditRecord = z.discriminatedUnion('type', [
   scopeVersionCreated.record,
   scopeVersionApproved.record,
   engagementStatusChanged.record,
+  engagementMemberChanged.record,
   runStarted.record,
   runFinished.record,
   authFailure.record,

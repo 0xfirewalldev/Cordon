@@ -48,6 +48,8 @@ export const AssignMemberInput = z
   .strict();
 export type AssignMemberInput = z.infer<typeof AssignMemberInput>;
 
+export const MAX_SCOPE_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+
 export const CreateScopeVersionInput = z
   .object({
     notBefore: z.number().int().nonnegative(),
@@ -57,6 +59,10 @@ export const CreateScopeVersionInput = z
   .strict()
   .refine(v => v.notBefore < v.notAfter, {
     message: 'notAfter must be after notBefore',
+    path: ['notAfter'],
+  })
+  .refine(v => v.notAfter - v.notBefore <= MAX_SCOPE_WINDOW_MS, {
+    message: 'Scope validity window cannot exceed 90 days',
     path: ['notAfter'],
   });
 export type CreateScopeVersionInput = z.infer<typeof CreateScopeVersionInput>;

@@ -1,20 +1,28 @@
 import crypto from 'node:crypto';
 import type { Actor } from '@scope-guard/audit';
 import type { EngagementRole } from '@scope-guard/db';
-import type { ScopeGuardRuntime } from './runtime';
+import { getRuntime, type ScopeGuardRuntime } from './runtime';
 
 const SESSION_COOKIE_NAME = 'sg_session';
 const TOKEN_PREFIX = 'sg1';
+const DEFAULT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const MAX_SESSION_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const MAX_CLOCK_SKEW_MS = 5_000;
+const AUTH_RATE_WINDOW_MS = 60_000;
+const AUTH_MAX_FAILURES_PER_WINDOW = 30;
 
-interface SessionPayload {
+export interface SessionPayload {
+  jti: string;
   sub: string;
   kind: Actor['kind'];
   iat: number;
+  authTime: number;
   exp: number;
 }
 
 const globalForAuth = globalThis as unknown as {
   __scopeGuardAuthSecret?: Buffer;
+  __scopeGuardAuthFailures?: Map<string, number[]>;
 };
 
 function getAuthSecret(): Buffer {
@@ -33,6 +41,38 @@ function getAuthSecret(): Buffer {
   return globalForAuth.__scopeGuardAuthSecret;
 }
 
+function getFailureMap(): Map<string, number[]> {
+  if (!globalForAuth.__scopeGuardAuthFailures) {
+    globalForAuth.__scopeGuardAuthFailures = new Map();
+  }
+  return globalForAuth.__scopeGuardAuthFailures;
+}
+
+function getClientKey(req: Request): string {
+  const fwd = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  return fwd || 'local';
+}
+
+function isAuthRateLimited(clientKey: string): boolean {
+  const map = getFailureMap();
+  const now = Date.now();
+  const recent = (map.get(clientKey) ?? []).filter(
+    (t) => now - t < AUTH_RATE_WINDOW_MS
+  );
+  map.set(clientKey, recent);
+  return recent.length >= AUTH_MAX_FAILURES_PER_WINDOW;
+}
+
+function recordAuthFailure(clientKey: string): void {
+  const map = getFailureMap();
+  const now = Date.now();
+  const recent = (map.get(clientKey) ?? []).filter(
+    (t) => now - t < AUTH_RATE_WINDOW_MS
+  );
+  recent.push(now);
+  map.set(clientKey, recent);
+}
+
 function base64UrlEncode(input: Buffer | string): string {
   return Buffer.from(input).toString('base64url');
 }
@@ -47,14 +87,20 @@ function signHmac(data: string, secret: Buffer): Buffer {
 
 export function signSessionToken(
   actor: Actor,
-  ttlMs = 8 * 60 * 60 * 1000
+  ttlMs = DEFAULT_SESSION_TTL_MS,
+  authTime?: number
 ): string {
   const now = Date.now();
+  const effectiveAuthTime = authTime ?? now;
+  const maxExp = effectiveAuthTime + MAX_SESSION_LIFETIME_MS;
+  const exp = Math.min(now + ttlMs, maxExp);
   const payload: SessionPayload = {
+    jti: crypto.randomUUID(),
     sub: actor.id,
     kind: actor.kind,
     iat: now,
-    exp: now + ttlMs,
+    authTime: effectiveAuthTime,
+    exp,
   };
   const encodedPayload = base64UrlEncode(JSON.stringify(payload));
   const body = `${TOKEN_PREFIX}.${encodedPayload}`;
@@ -62,7 +108,7 @@ export function signSessionToken(
   return `${body}.${sig}`;
 }
 
-export function verifySessionToken(token: string): Actor | null {
+export function verifySessionTokenDetailed(token: string): SessionPayload | null {
   const parts = token.split('.');
   if (parts.length !== 3 || parts[0] !== TOKEN_PREFIX) {
     return null;
@@ -99,21 +145,51 @@ export function verifySessionToken(token: string): Actor | null {
     const parsed = JSON.parse(
       base64UrlDecode(encodedPayload).toString('utf8')
     ) as Partial<SessionPayload>;
+    const now = Date.now();
     if (
+      typeof parsed.jti !== 'string' ||
+      parsed.jti.length === 0 ||
       typeof parsed.sub !== 'string' ||
       parsed.sub.length === 0 ||
       (parsed.kind !== 'user' &&
         parsed.kind !== 'service' &&
         parsed.kind !== 'system') ||
+      typeof parsed.iat !== 'number' ||
+      !Number.isFinite(parsed.iat) ||
+      parsed.iat > now + MAX_CLOCK_SKEW_MS ||
+      typeof parsed.authTime !== 'number' ||
+      !Number.isFinite(parsed.authTime) ||
+      parsed.authTime > parsed.iat + MAX_CLOCK_SKEW_MS ||
+      parsed.authTime + MAX_SESSION_LIFETIME_MS <= now ||
       typeof parsed.exp !== 'number' ||
-      parsed.exp <= Date.now()
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= now ||
+      parsed.exp <= parsed.iat
     ) {
       return null;
     }
-    return { kind: parsed.kind, id: parsed.sub };
+
+    try {
+      const rt = getRuntime();
+      if (rt.revokedSessions.isRevoked(parsed.jti)) {
+        return null;
+      }
+    } catch {
+      // fail closed if runtime is unavailable in production
+      if (process.env.NODE_ENV === 'production') {
+        return null;
+      }
+    }
+
+    return parsed as SessionPayload;
   } catch {
     return null;
   }
+}
+
+export function verifySessionToken(token: string): Actor | null {
+  const payload = verifySessionTokenDetailed(token);
+  return payload ? { kind: payload.kind, id: payload.sub } : null;
 }
 
 function matchConfiguredToken(token: string): Actor | null {
@@ -148,49 +224,96 @@ function matchConfiguredToken(token: string): Actor | null {
   return null;
 }
 
-function parseCookies(cookieHeader: string | null): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!cookieHeader) return map;
+export function parseCookies(cookieHeader: string | null): {
+  cookies: Map<string, string>;
+  malformed: boolean;
+  duplicateSession: boolean;
+} {
+  const cookies = new Map<string, string>();
+  let malformed = false;
+  let duplicateSession = false;
+  if (!cookieHeader) {
+    return { cookies, malformed, duplicateSession };
+  }
   for (const part of cookieHeader.split(';')) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
     const name = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    if (name) {
-      map.set(name, decodeURIComponent(val));
+    const rawVal = part.slice(idx + 1).trim();
+    if (!name) continue;
+    if (name === SESSION_COOKIE_NAME && cookies.has(name)) {
+      duplicateSession = true;
+    }
+    try {
+      cookies.set(name, decodeURIComponent(rawVal));
+    } catch {
+      malformed = true;
     }
   }
-  return map;
+  return { cookies, malformed, duplicateSession };
 }
 
 export type AuthResult =
-  | { readonly ok: true; readonly actor: Actor }
-  | { readonly ok: false; readonly status: 401; readonly error: string };
+  | {
+      readonly ok: true;
+      readonly actor: Actor;
+      readonly authMethod: 'bearer' | 'cookie';
+      readonly sessionPayload?: SessionPayload;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 401 | 429;
+      readonly error: string;
+    };
 
 export function authenticateRequest(req: Request): AuthResult {
+  const clientKey = getClientKey(req);
   const authHeader = req.headers.get('authorization');
   if (authHeader) {
+    if (isAuthRateLimited(clientKey)) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'Too many authentication attempts',
+      };
+    }
     const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
     if (match?.[1]) {
       const token = match[1].trim();
       const configuredActor = matchConfiguredToken(token);
       if (configuredActor) {
-        return { ok: true, actor: configuredActor };
+        return { ok: true, actor: configuredActor, authMethod: 'bearer' };
       }
-      const sessionActor = verifySessionToken(token);
-      if (sessionActor) {
-        return { ok: true, actor: sessionActor };
+      const sessionPayload = verifySessionTokenDetailed(token);
+      if (sessionPayload) {
+        return {
+          ok: true,
+          actor: { kind: sessionPayload.kind, id: sessionPayload.sub },
+          authMethod: 'bearer',
+          sessionPayload,
+        };
       }
     }
+    recordAuthFailure(clientKey);
     return { ok: false, status: 401, error: 'Invalid authentication token' };
   }
 
-  const cookies = parseCookies(req.headers.get('cookie'));
+  const { cookies, malformed, duplicateSession } = parseCookies(
+    req.headers.get('cookie')
+  );
+  if (malformed || duplicateSession) {
+    return { ok: false, status: 401, error: 'Invalid session cookie' };
+  }
   const sessionCookie = cookies.get(SESSION_COOKIE_NAME);
   if (sessionCookie) {
-    const sessionActor = verifySessionToken(sessionCookie);
-    if (sessionActor) {
-      return { ok: true, actor: sessionActor };
+    const sessionPayload = verifySessionTokenDetailed(sessionCookie);
+    if (sessionPayload) {
+      return {
+        ok: true,
+        actor: { kind: sessionPayload.kind, id: sessionPayload.sub },
+        authMethod: 'cookie',
+        sessionPayload,
+      };
     }
     return { ok: false, status: 401, error: 'Invalid or expired session' };
   }

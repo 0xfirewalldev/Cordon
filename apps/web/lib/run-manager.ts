@@ -1,3 +1,5 @@
+import type { ScopeGuardRuntime } from './runtime';
+
 const MAX_CONCURRENT_PER_ENGAGEMENT = 3;
 const MAX_CONCURRENT_GLOBAL = 10;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -26,14 +28,20 @@ export type RunSlotResult =
   | { readonly ok: true; readonly release: () => void }
   | { readonly ok: false; readonly status: 429; readonly error: string };
 
-export function acquireRunSlot(engagementId: string): RunSlotResult {
+export function acquireRunSlot(
+  engagementId: string,
+  rt?: Pick<ScopeGuardRuntime, 'runs'>
+): RunSlotResult {
   const state = getState();
   const now = Date.now();
 
   const timestamps = (state.recentTimestamps.get(engagementId) ?? []).filter(
     (t) => now - t < RATE_LIMIT_WINDOW_MS
   );
-  if (timestamps.length >= RATE_LIMIT_MAX_RUNS) {
+  const dbRecent = rt
+    ? rt.runs.countRecentByEngagement(engagementId, now - RATE_LIMIT_WINDOW_MS)
+    : 0;
+  if (Math.max(timestamps.length, dbRecent) >= RATE_LIMIT_MAX_RUNS) {
     state.recentTimestamps.set(engagementId, timestamps);
     return {
       ok: false,
@@ -42,7 +50,10 @@ export function acquireRunSlot(engagementId: string): RunSlotResult {
     };
   }
 
-  const engActive = state.activeByEngagement.get(engagementId) ?? 0;
+  const engActive = Math.max(
+    state.activeByEngagement.get(engagementId) ?? 0,
+    rt ? rt.runs.countActiveByEngagement(engagementId) : 0
+  );
   if (engActive >= MAX_CONCURRENT_PER_ENGAGEMENT) {
     return {
       ok: false,
@@ -51,7 +62,11 @@ export function acquireRunSlot(engagementId: string): RunSlotResult {
     };
   }
 
-  if (state.activeGlobal >= MAX_CONCURRENT_GLOBAL) {
+  const globalActive = Math.max(
+    state.activeGlobal,
+    rt ? rt.runs.countActiveGlobal() : 0
+  );
+  if (globalActive >= MAX_CONCURRENT_GLOBAL) {
     return {
       ok: false,
       status: 429,
@@ -62,7 +77,10 @@ export function acquireRunSlot(engagementId: string): RunSlotResult {
   timestamps.push(now);
   state.recentTimestamps.set(engagementId, timestamps);
   state.activeGlobal++;
-  state.activeByEngagement.set(engagementId, engActive + 1);
+  state.activeByEngagement.set(
+    engagementId,
+    (state.activeByEngagement.get(engagementId) ?? 0) + 1
+  );
 
   let released = false;
   return {

@@ -86,6 +86,12 @@ export function redactRecord(
       }
       break;
 
+    case 'engagement_member_changed':
+      if (actors) {
+        cloned.payload.targetActorId = REDACTED_VALUE;
+      }
+      break;
+
     case 'scope_version_created':
     case 'scope_version_approved':
     case 'run_finished':

@@ -35,9 +35,10 @@ export async function GET(
       return NextResponse.json({ error: authz.error }, { status: authz.status });
     }
 
-    const [auditRecords, head] = await Promise.all([
+    const [auditRecords, head, chainVerification] = await Promise.all([
       rt.audit.listAll(id),
       rt.audit.head(id),
+      rt.audit.verify(id),
     ]);
     const anchoredHead = rt.checkpointAnchor.getExpectedHead(id);
     const expectedHeadSeq =
@@ -50,6 +51,12 @@ export async function GET(
       connectionLogs: rt.runs.listConnectionsByEngagement(id),
       expectedHeadSeq,
     });
+    if (!chainVerification.ok && report.auditChain.valid) {
+      return NextResponse.json(
+        { error: 'Audit chain verification against anchor failed' },
+        { status: 500 }
+      );
+    }
 
     const url = new URL(req.url);
     if (url.searchParams.get('format') === 'markdown') {

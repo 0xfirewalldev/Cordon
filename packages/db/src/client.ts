@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS engagement_members (
 
 CREATE INDEX IF NOT EXISTS idx_engagement_members_actor
   ON engagement_members(actor_kind, actor_id);
+
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+  jti TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);
 `;
 
 export function openDatabase(dbPath = ':memory:'): DatabaseSync {

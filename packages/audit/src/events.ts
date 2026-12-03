@@ -144,3 +144,16 @@ export const AuthFailurePayload = z
   })
   .strict();
 export type AuthFailurePayload = z.infer<typeof AuthFailurePayload>;
+
+/** type: 'engagement_member_changed' */
+export const EngagementMemberChangedPayload = z
+  .object({
+    action: z.enum(['assigned', 'revoked']),
+    targetActorKind: z.enum(['user', 'service', 'system']),
+    targetActorId: Id,
+    role: z.enum(['lead', 'approver', 'tester']),
+  })
+  .strict();
+export type EngagementMemberChangedPayload = z.infer<
+  typeof EngagementMemberChangedPayload
+>;
