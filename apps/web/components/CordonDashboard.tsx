@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Download,
@@ -236,11 +236,27 @@ export function CordonDashboard() {
   >('http-probe');
   const [runTarget, setRunTarget] = useState('https://example.com/');
 
-  // Report preview state
-  const [reportSummary, setReportSummary] = useState<ReportSummary | null>(
-    null
-  );
-  const [reportMarkdown, setReportMarkdown] = useState<string | null>(null);
+  // Report preview state, keyed by engagement id so switching engagements
+  // never shows a stale report (no reset effect needed).
+  const [report, setReport] = useState<{
+    id: string;
+    summary: ReportSummary | null;
+    markdown: string | null;
+  } | null>(null);
+  const reportSummary = report?.id === selectedId ? report.summary : null;
+  const reportMarkdown = report?.id === selectedId ? report.markdown : null;
+
+  // Clock for expiry badges. Top-level so render stays pure.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const sessionActorRef = useRef<Actor | null>(null);
+  useEffect(() => {
+    sessionActorRef.current = sessionActor;
+  }, [sessionActor]);
 
   const loadEngagements = useCallback(async () => {
     const res = await fetch('/api/engagements');
@@ -251,7 +267,7 @@ export function CordonDashboard() {
     const data = await res.json();
     const list: Engagement[] = data.engagements ?? [];
     setEngagements(list);
-    setSelectedId((prev) => prev ?? list[0]?.id ?? null);
+    setSelectedId(prev => prev ?? list[0]?.id ?? null);
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
@@ -261,25 +277,29 @@ export function CordonDashboard() {
     }
   }, []);
 
-  const loadReport = useCallback(async (id: string) => {
+  const fetchReport = useCallback(async (id: string) => {
     const [jsonRes, mdRes] = await Promise.all([
       fetch(`/api/engagements/${id}/report`),
       fetch(`/api/engagements/${id}/report?format=markdown`),
     ]);
-    if (jsonRes.ok) {
-      const data = await jsonRes.json();
-      setReportSummary(data.report ?? null);
-    }
-    if (mdRes.ok) {
-      setReportMarkdown(await mdRes.text());
-    }
+    const summary: ReportSummary | null = jsonRes.ok
+      ? ((await jsonRes.json()).report ?? null)
+      : null;
+    const markdown = mdRes.ok ? await mdRes.text() : null;
+    return { id, summary, markdown };
   }, []);
+
+  // Manual refresh button
+  const loadReport = useCallback(
+    async (id: string) => setReport(await fetchReport(id)),
+    [fetchReport]
+  );
 
   useEffect(() => {
     let ignore = false;
     fetch('/api/auth/session')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
         if (ignore) return;
         if (data?.actor) {
           setSessionActor(data.actor);
@@ -290,12 +310,12 @@ export function CordonDashboard() {
         if (!ignore) setAuthChecked(true);
       });
     fetch('/api/engagements')
-      .then((res) => (res.ok ? res.json() : { engagements: [] }))
-      .then((data) => {
+      .then(res => (res.ok ? res.json() : { engagements: [] }))
+      .then(data => {
         if (ignore) return;
         const list: Engagement[] = data.engagements ?? [];
         setEngagements(list);
-        setSelectedId((prev) => prev ?? list[0]?.id ?? null);
+        setSelectedId(prev => prev ?? list[0]?.id ?? null);
       })
       .catch(() => {
         /* handled by user actions */
@@ -308,16 +328,14 @@ export function CordonDashboard() {
   useEffect(() => {
     const syncSession = () => {
       fetch('/api/auth/session')
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
           const nextActor: Actor | null = data?.actor ?? null;
-          setSessionActor((prev) => {
-            if (prev?.id === nextActor?.id && prev?.kind === nextActor?.kind) {
-              return prev;
-            }
+          const prev = sessionActorRef.current;
+          if (prev?.id !== nextActor?.id || prev?.kind !== nextActor?.kind) {
             setDetail(null);
-            return nextActor;
-          });
+            setSessionActor(nextActor);
+          }
         })
         .catch(() => {
           /* ignore */
@@ -330,11 +348,9 @@ export function CordonDashboard() {
   useEffect(() => {
     if (!selectedId || !sessionActor) return;
     let ignore = false;
-    setReportSummary(null);
-    setReportMarkdown(null);
     fetch(`/api/engagements/${selectedId}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
         if (!ignore && data) {
           setDetail(data);
         }
@@ -348,10 +364,19 @@ export function CordonDashboard() {
   }, [selectedId, sessionActor]);
 
   useEffect(() => {
-    if (tab === 'report' && selectedId && sessionActor) {
-      void loadReport(selectedId);
-    }
-  }, [tab, selectedId, sessionActor, loadReport]);
+    if (tab !== 'report' || !selectedId || !sessionActor) return;
+    let ignore = false;
+    fetchReport(selectedId)
+      .then(r => {
+        if (!ignore) setReport(r);
+      })
+      .catch(() => {
+        /* handled by user actions */
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [tab, selectedId, sessionActor, fetchReport]);
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
@@ -391,8 +416,7 @@ export function CordonDashboard() {
       setEngagements([]);
       setSelectedId(null);
       setDetail(null);
-      setReportSummary(null);
-      setReportMarkdown(null);
+      setReport(null);
     } finally {
       setBusy(false);
     }
@@ -453,7 +477,7 @@ export function CordonDashboard() {
   function handleAddDraftRule() {
     const trimmed = rulePattern.trim();
     if (!trimmed) return;
-    setDraftRules((prev) => [
+    setDraftRules(prev => [
       ...prev,
       {
         id: `rule-${Date.now()}-${prev.length + 1}`,
@@ -593,17 +617,17 @@ export function CordonDashboard() {
   const isTester = detail?.roles.includes('tester') ?? false;
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
-      <header className="border-b border-border px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+    <div className="bg-background text-foreground flex min-h-screen flex-col">
+      <header className="border-border flex flex-wrap items-center justify-between gap-4 border-b px-6 py-4">
         <div className="flex items-center gap-2.5">
           <ShieldCheck className="size-5 text-emerald-400" />
           <div>
-            <h1 className="text-lg font-semibold tracking-tight leading-none">
+            <h1 className="text-lg leading-none font-semibold tracking-tight">
               Cordon
             </h1>
-            <p className="text-xs text-muted-foreground mt-1">
-              Fail-closed scope gating, pinned-IP egress proxy &amp; hash-chained
-              audit log
+            <p className="text-muted-foreground mt-1 text-xs">
+              Fail-closed scope gating, pinned-IP egress proxy &amp;
+              hash-chained audit log
             </p>
           </div>
         </div>
@@ -631,7 +655,7 @@ export function CordonDashboard() {
                 type="password"
                 placeholder="Operator Bearer token"
                 value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
+                onChange={e => setTokenInput(e.target.value)}
                 className="w-48"
               />
               <Button type="submit" size="sm" disabled={busy}>
@@ -643,8 +667,8 @@ export function CordonDashboard() {
       </header>
 
       {!sessionActor ? (
-        <main className="flex-1 flex items-center justify-center p-6">
-          <Card className="max-w-md w-full">
+        <main className="flex flex-1 items-center justify-center p-6">
+          <Card className="w-full max-w-md">
             <CardHeader>
               <CardTitle>Operator Sign-In Required</CardTitle>
               <CardDescription>
@@ -666,7 +690,7 @@ export function CordonDashboard() {
                   type="password"
                   placeholder="Paste operator Bearer token"
                   value={tokenInput}
-                  onChange={(e) => setTokenInput(e.target.value)}
+                  onChange={e => setTokenInput(e.target.value)}
                 />
                 <Button
                   type="submit"
@@ -680,23 +704,23 @@ export function CordonDashboard() {
           </Card>
         </main>
       ) : (
-        <div className="flex-1 grid grid-cols-1 md:grid-cols-[290px_1fr]">
-          <aside className="border-r border-border p-4 space-y-6 bg-card/30">
+        <div className="grid flex-1 grid-cols-1 md:grid-cols-[290px_1fr]">
+          <aside className="border-border bg-card/30 space-y-6 border-r p-4">
             <form onSubmit={handleCreateEngagement} className="space-y-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <h2 className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
                 New Engagement
               </h2>
               <Input
                 type="text"
                 placeholder="Engagement name"
                 value={newName}
-                onChange={(e) => setNewName(e.target.value)}
+                onChange={e => setNewName(e.target.value)}
               />
               <Input
                 type="text"
                 placeholder="Description (optional)"
                 value={newDesc}
-                onChange={(e) => setNewDesc(e.target.value)}
+                onChange={e => setNewDesc(e.target.value)}
               />
               <Button type="submit" className="w-full" disabled={busy}>
                 <Plus className="size-3.5" />
@@ -705,33 +729,33 @@ export function CordonDashboard() {
             </form>
 
             <div className="space-y-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <h2 className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
                 Engagements ({engagements.length})
               </h2>
               {engagements.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
+                <p className="text-muted-foreground text-xs">
                   No engagements assigned to {sessionActor.id}.
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {engagements.map((eng) => (
+                  {engagements.map(eng => (
                     <button
                       key={eng.id}
                       onClick={() => setSelectedId(eng.id)}
-                      className={`w-full text-left px-3 py-2 rounded-lg border text-sm transition-colors ${
+                      className={`w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
                         selectedId === eng.id
                           ? 'bg-accent border-ring/60'
-                          : 'border-transparent hover:bg-muted/50'
+                          : 'hover:bg-muted/50 border-transparent'
                       }`}
                     >
-                      <div className="font-medium truncate">{eng.name}</div>
-                      <div className="text-xs text-muted-foreground flex items-center justify-between gap-2 mt-1">
-                        <span className="font-mono truncate" title={eng.id}>
+                      <div className="truncate font-medium">{eng.name}</div>
+                      <div className="text-muted-foreground mt-1 flex items-center justify-between gap-2 text-xs">
+                        <span className="truncate font-mono" title={eng.id}>
                           {eng.id.slice(0, 16)}…
                         </span>
                         <Badge
                           variant={statusBadgeVariant(eng.status)}
-                          className="uppercase text-[10px]"
+                          className="text-[10px] uppercase"
                         >
                           {eng.status}
                         </Badge>
@@ -743,7 +767,7 @@ export function CordonDashboard() {
             </div>
           </aside>
 
-          <main className="p-6 space-y-6">
+          <main className="space-y-6 p-6">
             {error && (
               <Alert variant="destructive">
                 <AlertCircle className="size-4" />
@@ -764,14 +788,14 @@ export function CordonDashboard() {
 
             {!detail ? (
               <Card>
-                <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                <CardContent className="text-muted-foreground py-8 text-center text-sm">
                   Create or select an engagement to manage scope versions,
                   roles, tool runs, and audit logs.
                 </CardContent>
               </Card>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+                <div className="border-border flex flex-wrap items-center justify-between gap-4 border-b pb-4">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-lg font-semibold">
@@ -784,11 +808,11 @@ export function CordonDashboard() {
                         {detail.engagement.status}
                       </Badge>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-mono">{detail.engagement.id}</span>
                       <span>·</span>
                       <span>roles:</span>
-                      {detail.roles.map((r) => (
+                      {detail.roles.map(r => (
                         <Badge key={r} variant="secondary">
                           {r}
                         </Badge>
@@ -841,7 +865,7 @@ export function CordonDashboard() {
                       variant={
                         detail.chainVerification.ok ? 'success' : 'destructive'
                       }
-                      className="gap-1 py-1 px-2.5"
+                      className="gap-1 px-2.5 py-1"
                     >
                       {detail.chainVerification.ok ? (
                         <ShieldCheck className="size-3.5" />
@@ -857,7 +881,7 @@ export function CordonDashboard() {
 
                 <Tabs
                   value={tab}
-                  onValueChange={(val) =>
+                  onValueChange={val =>
                     setTab(
                       val as 'scope' | 'run' | 'members' | 'audit' | 'report'
                     )
@@ -894,12 +918,12 @@ export function CordonDashboard() {
                               </span>
                               <select
                                 value={scopeDurationMs}
-                                onChange={(e) =>
+                                onChange={e =>
                                   setScopeDurationMs(Number(e.target.value))
                                 }
                                 className={SELECT_CLASS}
                               >
-                                {DURATION_OPTIONS.map((opt) => (
+                                {DURATION_OPTIONS.map(opt => (
                                   <option key={opt.label} value={opt.ms}>
                                     {opt.label}
                                   </option>
@@ -913,10 +937,10 @@ export function CordonDashboard() {
                             onSubmit={handleCreateScope}
                             className="space-y-3"
                           >
-                            <div className="grid grid-cols-1 sm:grid-cols-[110px_120px_1fr_auto] gap-2">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[110px_120px_1fr_auto]">
                               <select
                                 value={ruleEffect}
-                                onChange={(e) =>
+                                onChange={e =>
                                   setRuleEffect(
                                     e.target.value as 'include' | 'exclude'
                                   )
@@ -928,13 +952,10 @@ export function CordonDashboard() {
                               </select>
                               <select
                                 value={ruleType}
-                                onChange={(e) =>
+                                onChange={e =>
                                   setRuleType(
                                     e.target.value as
-                                      | 'domain'
-                                      | 'wildcard'
-                                      | 'ip'
-                                      | 'cidr'
+                                      'domain' | 'wildcard' | 'ip' | 'cidr'
                                   )
                                 }
                                 className={SELECT_CLASS}
@@ -947,7 +968,7 @@ export function CordonDashboard() {
                               <Input
                                 type="text"
                                 value={rulePattern}
-                                onChange={(e) => setRulePattern(e.target.value)}
+                                onChange={e => setRulePattern(e.target.value)}
                                 placeholder={
                                   ruleType === 'domain'
                                     ? 'example.com'
@@ -972,15 +993,15 @@ export function CordonDashboard() {
 
                             {draftRules.length > 0 && (
                               <div className="space-y-1.5 pt-1">
-                                <div className="text-xs text-muted-foreground">
+                                <div className="text-muted-foreground text-xs">
                                   Staged rules ({draftRules.length}):
                                 </div>
                                 <div className="flex flex-wrap gap-2">
-                                  {draftRules.map((r) => (
+                                  {draftRules.map(r => (
                                     <Badge
                                       key={r.id}
                                       variant="outline"
-                                      className="gap-1.5 font-mono py-1"
+                                      className="gap-1.5 py-1 font-mono"
                                     >
                                       <span
                                         className={
@@ -998,8 +1019,8 @@ export function CordonDashboard() {
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          setDraftRules((prev) =>
-                                            prev.filter((x) => x.id !== r.id)
+                                          setDraftRules(prev =>
+                                            prev.filter(x => x.id !== r.id)
                                           )
                                         }
                                         className="text-muted-foreground hover:text-foreground ml-0.5"
@@ -1013,7 +1034,7 @@ export function CordonDashboard() {
                             )}
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                              <p className="text-xs text-muted-foreground">
+                              <p className="text-muted-foreground text-xs">
                                 Active tools resolve domains via DNS and also
                                 check every resolved IP. Pair a{' '}
                                 <code className="text-foreground">domain</code>{' '}
@@ -1034,7 +1055,7 @@ export function CordonDashboard() {
                         </CardContent>
                       </Card>
                     ) : (
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-muted-foreground text-xs">
                         Only an engagement{' '}
                         <code className="text-foreground">lead</code> can create
                         new scope versions.
@@ -1042,8 +1063,8 @@ export function CordonDashboard() {
                     )}
 
                     <div className="space-y-3">
-                      {detail.scopeVersions.map((sv) => {
-                        const isExpired = sv.version.notAfter <= Date.now();
+                      {detail.scopeVersions.map(sv => {
+                        const isExpired = sv.version.notAfter <= now;
                         const canApprove =
                           !sv.approved &&
                           !isExpired &&
@@ -1053,7 +1074,7 @@ export function CordonDashboard() {
                           <Card key={sv.id}>
                             <CardContent className="flex flex-wrap items-center justify-between gap-4">
                               <div className="space-y-1">
-                                <div className="text-sm font-medium flex flex-wrap items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                                   <span className="font-mono text-xs">
                                     {sv.id}
                                   </span>
@@ -1073,17 +1094,17 @@ export function CordonDashboard() {
                                         : 'Pending Approval'}
                                   </Badge>
                                 </div>
-                                <div className="text-xs text-muted-foreground font-mono">
+                                <div className="text-muted-foreground font-mono text-xs">
                                   hash: {sv.hash.slice(0, 16)}… · created by{' '}
                                   {sv.createdBy.id} · expires{' '}
                                   {new Date(
                                     sv.version.notAfter
                                   ).toLocaleString()}
                                 </div>
-                                <div className="text-xs text-foreground/90 font-mono">
+                                <div className="text-foreground/90 font-mono text-xs">
                                   {sv.version.rules
                                     .map(
-                                      (r) =>
+                                      r =>
                                         `${r.effect}:${r.targetType}:${r.pattern}`
                                     )
                                     .join(', ')}
@@ -1100,7 +1121,7 @@ export function CordonDashboard() {
                               ) : (
                                 !sv.approved &&
                                 !isExpired && (
-                                  <span className="text-xs text-muted-foreground">
+                                  <span className="text-muted-foreground text-xs">
                                     {sv.createdBy.id === sessionActor.id
                                       ? 'Two-person rule: another approver must approve'
                                       : !isApprover
@@ -1134,16 +1155,14 @@ export function CordonDashboard() {
                         <CardContent>
                           <form
                             onSubmit={handleRunTool}
-                            className="grid grid-cols-1 sm:grid-cols-[160px_1fr_auto] gap-2"
+                            className="grid grid-cols-1 gap-2 sm:grid-cols-[160px_1fr_auto]"
                           >
                             <select
                               value={toolId}
-                              onChange={(e) =>
+                              onChange={e =>
                                 setToolId(
                                   e.target.value as
-                                    | 'http-probe'
-                                    | 'http-head'
-                                    | 'port-check'
+                                    'http-probe' | 'http-head' | 'port-check'
                                 )
                               }
                               className={SELECT_CLASS}
@@ -1155,7 +1174,7 @@ export function CordonDashboard() {
                             <Input
                               type="text"
                               value={runTarget}
-                              onChange={(e) => setRunTarget(e.target.value)}
+                              onChange={e => setRunTarget(e.target.value)}
                               placeholder={
                                 toolId === 'port-check'
                                   ? 'example.com:443'
@@ -1176,7 +1195,7 @@ export function CordonDashboard() {
                         </CardContent>
                       </Card>
                     ) : (
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-muted-foreground text-xs">
                         Requires the{' '}
                         <code className="text-foreground">tester</code> role on
                         this engagement to execute tool runs.
@@ -1184,7 +1203,7 @@ export function CordonDashboard() {
                     )}
 
                     <div className="space-y-3">
-                      {detail.runs.map((run) => (
+                      {detail.runs.map(run => (
                         <Card key={run.id}>
                           <CardHeader>
                             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -1204,7 +1223,7 @@ export function CordonDashboard() {
                           </CardHeader>
                           {run.outputText && (
                             <CardContent className="space-y-2">
-                              <pre className="text-xs bg-muted/50 border border-border p-3 rounded-lg overflow-x-auto font-mono whitespace-pre-wrap break-all">
+                              <pre className="bg-muted/50 border-border overflow-x-auto rounded-lg border p-3 font-mono text-xs break-all whitespace-pre-wrap">
                                 {formatRunOutput(run.outputText)}
                               </pre>
                               {run.outputText.includes(
@@ -1235,18 +1254,18 @@ export function CordonDashboard() {
                         <CardContent>
                           <form
                             onSubmit={handleAssignMember}
-                            className="grid grid-cols-1 sm:grid-cols-[1fr_140px_auto] gap-2"
+                            className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_140px_auto]"
                           >
                             <Input
                               type="text"
                               placeholder="User ID (e.g. bob, carol)"
                               value={memberIdInput}
-                              onChange={(e) => setMemberIdInput(e.target.value)}
+                              onChange={e => setMemberIdInput(e.target.value)}
                               className="font-mono"
                             />
                             <select
                               value={memberRoleInput}
-                              onChange={(e) =>
+                              onChange={e =>
                                 setMemberRoleInput(
                                   e.target.value as EngagementRole
                                 )
@@ -1268,7 +1287,7 @@ export function CordonDashboard() {
                       </Card>
                     )}
 
-                    <Card className="py-0 overflow-hidden">
+                    <Card className="overflow-hidden py-0">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -1279,7 +1298,7 @@ export function CordonDashboard() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {detail.members.map((m) => (
+                          {detail.members.map(m => (
                             <TableRow
                               key={`${m.actor.kind}-${m.actor.id}-${m.role}`}
                             >
@@ -1289,7 +1308,7 @@ export function CordonDashboard() {
                               <TableCell>
                                 <Badge variant="secondary">{m.role}</Badge>
                               </TableCell>
-                              <TableCell className="font-mono text-muted-foreground">
+                              <TableCell className="text-muted-foreground font-mono">
                                 {m.assignedBy.id}
                               </TableCell>
                               <TableCell className="text-muted-foreground">
@@ -1308,7 +1327,7 @@ export function CordonDashboard() {
                         Egress Proxy Connection Log (
                         {detail.connectionLogs.length})
                       </h3>
-                      <Card className="py-0 overflow-hidden">
+                      <Card className="overflow-hidden py-0">
                         <Table>
                           <TableHeader>
                             <TableRow>
@@ -1359,12 +1378,12 @@ export function CordonDashboard() {
                         Audit Chain ({detail.auditRecords.length})
                       </h3>
                       <div className="space-y-2">
-                        {detail.auditRecords.map((rec) => (
+                        {detail.auditRecords.map(rec => (
                           <details
                             key={rec.seq}
-                            className="border border-border rounded-lg p-3 text-xs bg-card"
+                            className="border-border bg-card rounded-lg border p-3 text-xs"
                           >
-                            <summary className="flex flex-wrap justify-between gap-2 font-mono cursor-pointer">
+                            <summary className="flex cursor-pointer flex-wrap justify-between gap-2 font-mono">
                               <span>
                                 #{rec.seq} · {rec.type} · actor:{rec.actor.id}
                               </span>
@@ -1373,7 +1392,7 @@ export function CordonDashboard() {
                                 {rec.hash.slice(0, 12)}…
                               </span>
                             </summary>
-                            <pre className="mt-2 bg-muted/50 border border-border p-2.5 rounded-md overflow-x-auto font-mono">
+                            <pre className="bg-muted/50 border-border mt-2 overflow-x-auto rounded-md border p-2.5 font-mono">
                               {JSON.stringify(rec.payload, null, 2)}
                             </pre>
                           </details>
@@ -1384,7 +1403,7 @@ export function CordonDashboard() {
 
                   <TabsContent value="report" className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="text-sm text-muted-foreground">
+                      <p className="text-muted-foreground text-sm">
                         Cryptographically verified engagement report.
                       </p>
                       <div className="flex items-center gap-2">
@@ -1399,7 +1418,7 @@ export function CordonDashboard() {
                         </Button>
                         <a
                           href={`/api/engagements/${detail.engagement.id}/report?format=markdown`}
-                          className="inline-flex items-center gap-1.5 h-7 rounded-lg bg-primary text-primary-foreground hover:bg-primary/80 px-2.5 text-[0.8rem] font-medium"
+                          className="bg-primary text-primary-foreground hover:bg-primary/80 inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[0.8rem] font-medium"
                         >
                           <Download className="size-3.5" />
                           Download Markdown Report
@@ -1408,7 +1427,7 @@ export function CordonDashboard() {
                     </div>
 
                     {reportSummary && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                         <Card>
                           <CardHeader>
                             <CardDescription>Scope Versions</CardDescription>
@@ -1459,7 +1478,7 @@ export function CordonDashboard() {
                     {reportMarkdown && (
                       <Card>
                         <CardContent>
-                          <pre className="text-xs bg-muted/40 border border-border p-4 rounded-lg overflow-x-auto font-mono whitespace-pre-wrap">
+                          <pre className="bg-muted/40 border-border overflow-x-auto rounded-lg border p-4 font-mono text-xs whitespace-pre-wrap">
                             {reportMarkdown}
                           </pre>
                         </CardContent>
