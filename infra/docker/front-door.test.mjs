@@ -69,6 +69,41 @@ function send(port, { method = 'GET', path = '/', headers = {}, body } = {}) {
   });
 }
 
+/** A body streamed in chunks with pauses between them, like a slow upload. */
+function sendSlowBody(port, chunks, gapMs) {
+  return new Promise((resolve, reject) => {
+    const payload = chunks.join('');
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/api/engagements',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(payload),
+        },
+      },
+      res => {
+        const received = [];
+        res.on('data', chunk => received.push(chunk));
+        res.on('end', () =>
+          resolve({ status: res.statusCode, body: Buffer.concat(received).toString() })
+        );
+      }
+    );
+    req.on('error', reject);
+
+    let index = 0;
+    const writeNext = () => {
+      if (index === chunks.length) return req.end();
+      req.write(chunks[index++]);
+      setTimeout(writeNext, gapMs);
+    };
+    writeNext();
+  });
+}
+
 /** Raw bytes, so a request can be left deliberately unfinished. */
 function sendRaw(port, text, settleAfterMs = 2000) {
   return new Promise(resolve => {
@@ -195,9 +230,9 @@ test('drops hop-by-hop response headers and keeps the body intact', async () => 
   expect(res.body).toBe('{"ok":true}');
 });
 
-test('answers 408 when the client does not finish its request in time', async () => {
+test('answers 408 when the client stops sending and never finishes', async () => {
   const upstream = await startUpstream();
-  const port = await startDoor(upstream.port, { requestTimeoutMs: 150 });
+  const port = await startDoor(upstream.port, { requestIdleTimeoutMs: 150 });
 
   const response = await sendRaw(
     port,
@@ -211,6 +246,19 @@ test('answers 408 when the client does not finish its request in time', async ()
 
   expect(response).toMatch(/^HTTP\/1\.1 408 /);
   expect(upstream.received).toHaveLength(0);
+});
+
+test('lets a slow upload through even when it outlasts the idle timeout', async () => {
+  const upstream = await startUpstream();
+  // Each gap is under the idle timeout; the whole request takes ~3x as long.
+  const port = await startDoor(upstream.port, { requestIdleTimeoutMs: 150 });
+  const chunks = ['{"name":"slow-', 'upload-', 'still-', 'arriving"}'];
+
+  const res = await sendSlowBody(port, chunks, 100);
+
+  expect(res.status).toBe(200);
+  expect(upstream.received).toHaveLength(1);
+  expect(upstream.received[0].body).toBe(chunks.join(''));
 });
 
 test('answers 504 when the upstream does not answer in time', async () => {

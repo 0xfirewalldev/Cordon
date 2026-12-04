@@ -43,7 +43,7 @@ export function startFrontDoor({
   upstreamPort,
   host = '0.0.0.0',
   port = 8080,
-  requestTimeoutMs = 30_000,
+  requestIdleTimeoutMs = 30_000,
   upstreamTimeoutMs = 30_000,
 }) {
   const server = http.createServer((req, res) => {
@@ -70,16 +70,24 @@ export function startFrontDoor({
     const fail = (status, message) => {
       if (settled) return;
       settled = true;
-      clearTimeout(requestTimer);
+      clearTimeout(requestIdleTimer);
       upstream.destroy();
       if (res.headersSent) res.destroy();
       else res.writeHead(status, { 'content-type': 'text/plain', connection: 'close' }).end(message);
     };
 
-    // The whole request, body included, must arrive within the request timeout.
-    const requestTimer = setTimeout(() => fail(408, 'Request Timeout'), requestTimeoutMs);
-    req.on('end', () => clearTimeout(requestTimer));
-    res.on('close', () => clearTimeout(requestTimer));
+    // Idle, not total: a scope version can legitimately run to megabytes, so a
+    // slow but steady upload must not be cut off. Only a client that stops
+    // sending is dropped; Node's own server.requestTimeout still caps dribblers.
+    let requestIdleTimer;
+    const armRequestIdleTimer = () => {
+      clearTimeout(requestIdleTimer);
+      requestIdleTimer = setTimeout(() => fail(408, 'Request Timeout'), requestIdleTimeoutMs);
+    };
+    armRequestIdleTimer();
+    req.on('data', armRequestIdleTimer);
+    req.on('end', () => clearTimeout(requestIdleTimer));
+    res.on('close', () => clearTimeout(requestIdleTimer));
 
     // And the app must answer within the upstream timeout.
     upstream.setTimeout(upstreamTimeoutMs, () => fail(504, 'Gateway Timeout'));
