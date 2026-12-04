@@ -1,0 +1,16 @@
+.git
+.github
+**/node_modules
+**/.next
+**/.data
+**/*.db*
+**/*.checkpoints.jsonl
+.env*
+!.env.example
+**/*.tsbuildinfo
+**/next-env.d.ts
+coverage
+Dockerfile
+docker-compose.yml
+infra
+README.md

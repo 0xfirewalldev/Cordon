@@ -1,0 +1,37 @@
+# Cordon: web app with in-process gate, egress proxy and audit log.
+#
+#   cp .env.example .env     # then fill in the secrets (see file)
+#   docker compose up -d --build
+#   open http://localhost:3000
+#
+# Published on loopback only. For anything beyond localhost put a TLS reverse
+# proxy in front (session cookies are Secure in production) and set
+# SCOPE_GUARD_ALLOWED_HOSTS to the public host:port.
+
+services:
+  cordon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cordon:local
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SCOPE_GUARD_ALLOWED_HOSTS: ${SCOPE_GUARD_ALLOWED_HOSTS:-localhost:3000,127.0.0.1:3000}
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - cordon-data:/data # SQLite audit/findings DB
+      - cordon-anchor:/anchor # signed checkpoint log (separate on purpose)
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/apps/web/.next/cache
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cordon-data:
+  cordon-anchor:
