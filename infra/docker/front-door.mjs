@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
  */
 
 // RFC 9110 §7.6.1: these describe a single connection and are never forwarded.
-const HOP_BY_HOP = [
+const HOP_BY_HOP = new Set([
   'connection',
   'keep-alive',
   'proxy-authenticate',
@@ -24,9 +24,12 @@ const HOP_BY_HOP = [
   'trailer',
   'transfer-encoding',
   'upgrade',
-];
+]);
 
-/** Drop hop-by-hop headers, including any that `Connection` nominates. */
+/**
+ * Drop hop-by-hop headers, including any that `Connection` nominates. Node
+ * lowercases every received name, so no case folding is needed here.
+ */
 function endToEndHeaders(headers) {
   const strip = new Set(HOP_BY_HOP);
   for (const token of String(headers.connection ?? '').split(',')) {
@@ -34,7 +37,7 @@ function endToEndHeaders(headers) {
     if (name) strip.add(name);
   }
   return Object.fromEntries(
-    Object.entries(headers).filter(([name]) => !strip.has(name.toLowerCase()))
+    Object.entries(headers).filter(([name]) => !strip.has(name))
   );
 }
 
@@ -48,6 +51,7 @@ export function startFrontDoor({
 }) {
   const server = http.createServer((req, res) => {
     let settled = false;
+    let requestIdleTimer;
 
     const upstream = http.request(
       {
@@ -79,7 +83,6 @@ export function startFrontDoor({
     // Idle, not total: a scope version can legitimately run to megabytes, so a
     // slow but steady upload must not be cut off. Only a client that stops
     // sending is dropped; Node's own server.requestTimeout still caps dribblers.
-    let requestIdleTimer;
     const armRequestIdleTimer = () => {
       clearTimeout(requestIdleTimer);
       requestIdleTimer = setTimeout(() => fail(408, 'Request Timeout'), requestIdleTimeoutMs);
@@ -87,13 +90,18 @@ export function startFrontDoor({
     armRequestIdleTimer();
     req.on('data', armRequestIdleTimer);
     req.on('end', () => clearTimeout(requestIdleTimer));
-    res.on('close', () => clearTimeout(requestIdleTimer));
 
     // And the app must answer within the upstream timeout.
     upstream.setTimeout(upstreamTimeoutMs, () => fail(504, 'Gateway Timeout'));
-
     upstream.on('error', () => fail(502, 'Bad Gateway'));
-    req.on('aborted', () => upstream.destroy());
+
+    // One path for a client that goes away, whether before or after it finished
+    // sending: stop the upstream work it asked for instead of holding a socket.
+    res.on('close', () => {
+      clearTimeout(requestIdleTimer);
+      if (!res.writableFinished) upstream.destroy();
+    });
+
     req.pipe(upstream);
   });
 
@@ -114,12 +122,13 @@ export function startFrontDoor({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const upstreamHost = process.env.UPSTREAM_HOST ?? '127.0.0.1';
   const upstreamPort = Number(process.env.UPSTREAM_PORT ?? 3000);
   startFrontDoor({
-    upstreamHost: process.env.UPSTREAM_HOST ?? '127.0.0.1',
+    upstreamHost,
     upstreamPort,
     port: Number(process.env.PORT ?? 8080),
   }).then(({ port }) =>
-    console.log(`front door on :${port} -> ${process.env.UPSTREAM_HOST ?? '127.0.0.1'}:${upstreamPort}`)
+    console.log(`front door on :${port} -> ${upstreamHost}:${upstreamPort}`)
   );
 }

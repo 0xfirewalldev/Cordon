@@ -17,14 +17,14 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function startUpstream({ status = 200, headers = {} } = {}) {
+async function startUpstream({ headers = {} } = {}) {
   const received = [];
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => {
       received.push({ headers: req.headers, body: Buffer.concat(chunks).toString() });
-      res.writeHead(status, { 'content-type': 'application/json', ...headers });
+      res.writeHead(200, { 'content-type': 'application/json', ...headers });
       res.end('{"ok":true}');
     });
   });
@@ -105,11 +105,11 @@ function sendSlowBody(port, chunks, gapMs) {
 }
 
 /** Raw bytes, so a request can be left deliberately unfinished. */
-function sendRaw(port, text, settleAfterMs = 2000) {
+function sendRaw(port, text) {
   return new Promise(resolve => {
     const socket = net.connect(port, '127.0.0.1');
     let data = '';
-    const timer = setTimeout(() => socket.destroy(), settleAfterMs);
+    const timer = setTimeout(() => socket.destroy(), 2000);
     socket.setEncoding('utf8');
     socket.on('data', chunk => (data += chunk));
     socket.on('close', () => {
@@ -259,6 +259,45 @@ test('lets a slow upload through even when it outlasts the idle timeout', async 
   expect(res.status).toBe(200);
   expect(upstream.received).toHaveLength(1);
   expect(upstream.received[0].body).toBe(chunks.join(''));
+});
+
+test('stops the upstream request when the client goes away', async () => {
+  let upstreamClosed;
+  const closedByDoor = new Promise(resolve => (upstreamClosed = resolve));
+  const upstream = http.createServer((req, res) => {
+    // A POST is never answered, so only the door can end it.
+    if (req.method === 'GET') res.writeHead(200).end('ok');
+    req.on('close', () => upstreamClosed());
+  });
+  const upstreamPort = await listen(upstream);
+  const port = await startDoor(upstreamPort, { upstreamTimeoutMs: 60_000 });
+
+  // Send part of an upload, then vanish.
+  await new Promise(resolve => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'POST',
+      path: '/api/engagements',
+      headers: { 'content-length': 10 },
+    });
+    req.on('error', () => resolve());
+    req.write('abc');
+    setTimeout(() => {
+      req.destroy();
+      resolve();
+    }, 50);
+  });
+
+  const outcome = await Promise.race([
+    closedByDoor.then(() => 'closed'),
+    new Promise(resolve => setTimeout(() => resolve('still open'), 2000)),
+  ]);
+  expect(outcome).toBe('closed');
+
+  // And the door itself is unharmed.
+  const res = await send(port);
+  expect(res.status).toBe(200);
 });
 
 test('answers 504 when the upstream does not answer in time', async () => {
