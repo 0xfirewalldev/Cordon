@@ -40,6 +40,10 @@ async function startDoor(upstreamPort, options = {}) {
   const front = await startFrontDoor({
     upstreamHost: '127.0.0.1',
     upstreamPort,
+    // An ephemeral port per door: a fixed one is shared between tests, and a
+    // pooled client socket left over from the previous door would be reused
+    // against this one.
+    port: 0,
     ...options,
   });
   closers.push(front.close);
@@ -50,7 +54,9 @@ async function startDoor(upstreamPort, options = {}) {
 function send(port, { method = 'GET', path = '/', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: '127.0.0.1', port, method, path, headers },
+      // A fresh connection per request: the shared keep-alive agent is keyed by
+      // host and port, so it would carry a dead socket across tests.
+      { host: '127.0.0.1', port, method, path, headers, agent: false },
       res => {
         const chunks = [];
         res.on('data', chunk => chunks.push(chunk));
@@ -79,6 +85,7 @@ function sendSlowBody(port, chunks, gapMs) {
         port,
         method: 'POST',
         path: '/api/engagements',
+        agent: false,
         headers: {
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(payload),
@@ -279,6 +286,7 @@ test('stops the upstream request when the client goes away', async () => {
       port,
       method: 'POST',
       path: '/api/engagements',
+      agent: false,
       headers: { 'content-length': 10 },
     });
     req.on('error', () => resolve());
