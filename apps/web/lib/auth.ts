@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isIP } from 'node:net';
 import type { Actor } from '@scope-guard/audit';
 import type { EngagementRole } from '@scope-guard/db';
 import { getRuntime, type ScopeGuardRuntime } from './runtime';
@@ -10,6 +11,16 @@ const MAX_SESSION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_MS = 5_000;
 const AUTH_RATE_WINDOW_MS = 60_000;
 const AUTH_MAX_FAILURES_PER_WINDOW = 30;
+const MAX_TRACKED_CLIENT_KEYS = 10_000;
+/**
+ * Bucket for every request whose client address cannot be established: they
+ * share one failure budget. Rotating a client-controlled header buys nothing,
+ * at the cost that exhausting the budget throttles everyone in this bucket.
+ */
+const SHARED_CLIENT_KEY = 'untrusted-client';
+
+/** Failed attempts by one client in the current rate-limit window. */
+type FailureBucket = { count: number; windowStart: number };
 
 export interface SessionPayload {
   jti: string;
@@ -22,7 +33,7 @@ export interface SessionPayload {
 
 const globalForAuth = globalThis as unknown as {
   __scopeGuardAuthSecret?: Buffer;
-  __scopeGuardAuthFailures?: Map<string, number[]>;
+  __scopeGuardAuthFailures?: Map<string, FailureBucket>;
 };
 
 function getAuthSecret(): Buffer {
@@ -41,36 +52,76 @@ function getAuthSecret(): Buffer {
   return globalForAuth.__scopeGuardAuthSecret;
 }
 
-function getFailureMap(): Map<string, number[]> {
+function getFailureMap(): Map<string, FailureBucket> {
   if (!globalForAuth.__scopeGuardAuthFailures) {
     globalForAuth.__scopeGuardAuthFailures = new Map();
   }
   return globalForAuth.__scopeGuardAuthFailures;
 }
 
+/**
+ * How many reverse proxies in front of this app append to X-Forwarded-For.
+ * Unset, malformed, or 0 means the header is not trusted at all, because any
+ * client can send it. A count larger than the header's chain never matches, so
+ * every request falls back to the shared bucket.
+ */
+function trustedProxyHops(): number {
+  const hops = Number(process.env.SCOPE_GUARD_TRUSTED_PROXY_HOPS ?? 0);
+  return Number.isInteger(hops) && hops > 0 ? hops : 0;
+}
+
+/**
+ * The client identity used for throttling.
+ *
+ * X-Forwarded-For is only read when the deployment declares how many proxies
+ * append to it, and then only the entry written by the outermost trusted proxy
+ * (counted from the right) is used. Anything a client prepends is ignored, so a
+ * caller cannot choose its own bucket. When the address cannot be established
+ * the request falls into one shared bucket rather than an invented one.
+ */
 function getClientKey(req: Request): string {
-  const fwd = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  return fwd || 'local';
+  const hops = trustedProxyHops();
+  if (hops === 0) return SHARED_CLIENT_KEY;
+  const chain = (req.headers.get('x-forwarded-for') ?? '').split(',');
+  const client = chain[chain.length - hops]?.trim();
+  return client !== undefined && isIP(client) !== 0 ? client : SHARED_CLIENT_KEY;
+}
+
+/**
+ * The live bucket for `clientKey`, or undefined when it is absent or its window
+ * has passed. A hit is re-inserted, so map order stays recency order and the
+ * eviction in `recordAuthFailure` drops the least recently seen clients first.
+ */
+function liveBucket(clientKey: string, now: number): FailureBucket | undefined {
+  const map = getFailureMap();
+  const bucket = map.get(clientKey);
+  if (bucket === undefined) return undefined;
+  map.delete(clientKey);
+  if (now - bucket.windowStart >= AUTH_RATE_WINDOW_MS) return undefined;
+  map.set(clientKey, bucket);
+  return bucket;
 }
 
 function isAuthRateLimited(clientKey: string): boolean {
-  const map = getFailureMap();
-  const now = Date.now();
-  const recent = (map.get(clientKey) ?? []).filter(
-    (t) => now - t < AUTH_RATE_WINDOW_MS
-  );
-  map.set(clientKey, recent);
-  return recent.length >= AUTH_MAX_FAILURES_PER_WINDOW;
+  const bucket = liveBucket(clientKey, Date.now());
+  return bucket !== undefined && bucket.count >= AUTH_MAX_FAILURES_PER_WINDOW;
 }
 
 function recordAuthFailure(clientKey: string): void {
-  const map = getFailureMap();
   const now = Date.now();
-  const recent = (map.get(clientKey) ?? []).filter(
-    (t) => now - t < AUTH_RATE_WINDOW_MS
-  );
-  recent.push(now);
-  map.set(clientKey, recent);
+  const map = getFailureMap();
+  const bucket = liveBucket(clientKey, now);
+  if (bucket !== undefined) {
+    // Cannot exceed the limit: a throttled client is rejected before this runs.
+    bucket.count += 1;
+    return;
+  }
+  map.set(clientKey, { count: 1, windowStart: now });
+  // Bound memory: drop the least recently seen clients once the map is full.
+  for (const key of map.keys()) {
+    if (map.size <= MAX_TRACKED_CLIENT_KEYS) return;
+    map.delete(key);
+  }
 }
 
 function base64UrlEncode(input: Buffer | string): string {
@@ -269,14 +320,23 @@ export type AuthResult =
 export function authenticateRequest(req: Request): AuthResult {
   const clientKey = getClientKey(req);
   const authHeader = req.headers.get('authorization');
+  const cookieHeader = req.headers.get('cookie');
+
+  // One budget per client, spent before any credential is inspected, so the
+  // token path and the cookie path are guarded alike. Requests with no
+  // credential at all are not counted: there is nothing for them to forge.
+  if (
+    (authHeader !== null || cookieHeader !== null) &&
+    isAuthRateLimited(clientKey)
+  ) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Too many authentication attempts',
+    };
+  }
+
   if (authHeader) {
-    if (isAuthRateLimited(clientKey)) {
-      return {
-        ok: false,
-        status: 429,
-        error: 'Too many authentication attempts',
-      };
-    }
     const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
     if (match?.[1]) {
       const token = match[1].trim();
@@ -298,10 +358,9 @@ export function authenticateRequest(req: Request): AuthResult {
     return { ok: false, status: 401, error: 'Invalid authentication token' };
   }
 
-  const { cookies, malformed, duplicateSession } = parseCookies(
-    req.headers.get('cookie')
-  );
+  const { cookies, malformed, duplicateSession } = parseCookies(cookieHeader);
   if (malformed || duplicateSession) {
+    recordAuthFailure(clientKey);
     return { ok: false, status: 401, error: 'Invalid session cookie' };
   }
   const sessionCookie = cookies.get(SESSION_COOKIE_NAME);
@@ -315,6 +374,7 @@ export function authenticateRequest(req: Request): AuthResult {
         sessionPayload,
       };
     }
+    recordAuthFailure(clientKey);
     return { ok: false, status: 401, error: 'Invalid or expired session' };
   }
 
