@@ -87,13 +87,14 @@ describe('authentication failure rate limiting', () => {
     expect(attempt(cookie('sg_session=one; sg_session=two'))).toBe(429);
   });
 
-  it('refuses to authenticate in production without a trusted proxy count', () => {
+  it('refuses to authenticate in production without a trustworthy client address', () => {
     vi.stubEnv('NODE_ENV', 'production');
-    expect(attempt(bearer())).toBe(503);
+    expect(attempt(bearer('203.0.113.7'))).toBe(503); // no proxy count configured
 
-    // A usable count is the only thing standing in the way.
     vi.stubEnv('SCOPE_GUARD_TRUSTED_PROXY_HOPS', '1');
-    expect(attempt(bearer('203.0.113.7'))).toBe(401);
+    expect(attempt(bearer())).toBe(503); // proxy appended nothing
+    expect(attempt(bearer('not-an-ip'))).toBe(503); // ...nor anything usable
+    expect(attempt(bearer('203.0.113.7'))).toBe(401); // a real address authenticates
   });
 
   it('bounds the failure map by evicting the least recently seen clients', () => {

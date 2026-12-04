@@ -164,7 +164,7 @@ Environment variables for `apps/web`:
 - `SCOPE_GUARD_CHECKPOINT_SECRET`: Dedicated HMAC secret (min 16 chars; **required in production**) for external audit checkpoint anchoring.
 - `SCOPE_GUARD_TOKENS`: JSON map of static operator Bearer tokens, e.g. `'{"alice-token":{"id":"alice","kind":"user"}}'`.
 - `SCOPE_GUARD_ALLOWED_HOSTS`: Comma-separated `Host`/`Origin` allowlist (**required in production**; defaults to localhost/127.0.0.1 in dev).
-- `SCOPE_GUARD_TRUSTED_PROXY_HOPS`: Number of reverse proxies in front of the app that append to `X-Forwarded-For` (a positive integer; **required in production**). At the default `0` the header is ignored and every client shares one authentication-failure budget, so in production authentication is refused with `503` until it is set.
+- `SCOPE_GUARD_TRUSTED_PROXY_HOPS`: How many entries at the right of `X-Forwarded-For` were appended by infrastructure you control (a positive integer; **required in production**). Use `1` for a direct deployment — `next start` fills the header from the connection — and for a single reverse proxy; raise it by one for each proxy you add. At the default `0` the header is ignored and every client shares one authentication-failure budget, so in production authentication is refused with `503` until it is set, and for any request whose `X-Forwarded-For` holds no usable address.
 - `SCOPE_GUARD_DNS_SERVERS`: Optional comma-separated DNS servers for `createDnsResolver`.
 - `SCOPE_GUARD_DB_PATH`: Path to the SQLite database file (defaults to `.data/scope-guard.db`, or `:memory:` for ephemeral runs).
 - `SCOPE_GUARD_CHECKPOINT_PATH`: Path to the append-only signed checkpoint log (defaults to `<dbPath>.checkpoints.jsonl`).

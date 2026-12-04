@@ -13,11 +13,11 @@ const AUTH_RATE_WINDOW_MS = 60_000;
 const AUTH_MAX_FAILURES_PER_WINDOW = 30;
 const MAX_TRACKED_CLIENT_KEYS = 10_000;
 /**
- * Bucket for every request whose client address cannot be established: they
- * share one failure budget. Rotating a client-controlled header buys nothing,
- * at the cost that exhausting the budget throttles everyone in this bucket.
+ * Bucket for requests whose client address cannot be established in
+ * development, so local runs and tests still throttle something. Production
+ * never uses it: such a request is refused instead.
  */
-const SHARED_CLIENT_KEY = 'untrusted-client';
+const DEV_CLIENT_KEY = 'development';
 
 /** Failed attempts by one client in the current rate-limit window. */
 type FailureBucket = { count: number; windowStart: number };
@@ -71,19 +71,20 @@ function trustedProxyHops(): number {
 }
 
 /**
- * The client identity used for throttling.
+ * The client identity used for throttling, or null when no trustworthy address
+ * can be established.
  *
  * X-Forwarded-For is only read when `trustedHops` says how many proxies append
  * to it, and then only the entry written by the outermost trusted proxy
  * (counted from the right) is used. Anything a client prepends is ignored, so a
- * caller cannot choose its own bucket. When no address can be established the
- * request falls into one shared bucket rather than an invented one.
+ * caller cannot choose its own bucket. A missing, malformed, or too-short chain
+ * yields null rather than an invented address.
  */
-function getClientKey(req: Request, trustedHops: number): string {
-  if (trustedHops === 0) return SHARED_CLIENT_KEY;
+function getClientKey(req: Request, trustedHops: number): string | null {
+  if (trustedHops === 0) return null;
   const chain = (req.headers.get('x-forwarded-for') ?? '').split(',');
   const client = chain[chain.length - trustedHops]?.trim();
-  return client !== undefined && isIP(client) !== 0 ? client : SHARED_CLIENT_KEY;
+  return client !== undefined && isIP(client) !== 0 ? client : null;
 }
 
 /**
@@ -317,18 +318,19 @@ export type AuthResult =
     };
 
 export function authenticateRequest(req: Request): AuthResult {
-  const trustedHops = trustedProxyHops();
+  const resolvedClientKey = getClientKey(req, trustedProxyHops());
   // Same contract as the auth secret and the host allowlist: production needs a
-  // usable proxy count. Without one every client shares a single failure budget,
-  // where 30 wrong tokens lock every valid login out, so nothing authenticates.
-  if (trustedHops === 0 && process.env.NODE_ENV === 'production') {
+  // usable proxy count and an address on every request. The fallback is a single
+  // shared budget, where 30 wrong tokens would lock every valid login out.
+  if (resolvedClientKey === null && process.env.NODE_ENV === 'production') {
     return {
       ok: false,
       status: 503,
-      error: 'Authentication is not configured',
+      error:
+        'Cannot determine the client address in production (check SCOPE_GUARD_TRUSTED_PROXY_HOPS and X-Forwarded-For)',
     };
   }
-  const clientKey = getClientKey(req, trustedHops);
+  const clientKey = resolvedClientKey ?? DEV_CLIENT_KEY;
   const authHeader = req.headers.get('authorization');
   const cookieHeader = req.headers.get('cookie');
 
