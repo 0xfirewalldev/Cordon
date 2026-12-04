@@ -19,6 +19,9 @@ services:
     env_file: .env
     environment:
       SCOPE_GUARD_ALLOWED_HOSTS: ${SCOPE_GUARD_ALLOWED_HOSTS:-localhost:3000,127.0.0.1:3000}
+      # Required in production (the image runs NODE_ENV=production): one proxy in
+      # front of the published port, as the TLS-proxy note above describes.
+      SCOPE_GUARD_TRUSTED_PROXY_HOPS: ${SCOPE_GUARD_TRUSTED_PROXY_HOPS:-1}
     ports:
       - '127.0.0.1:3000:3000'
     volumes:

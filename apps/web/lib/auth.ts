@@ -62,8 +62,8 @@ function getFailureMap(): Map<string, FailureBucket> {
 /**
  * How many reverse proxies in front of this app append to X-Forwarded-For.
  * Unset, malformed, or 0 means the header is not trusted at all, because any
- * client can send it. A count larger than the header's chain never matches, so
- * every request falls back to the shared bucket.
+ * client can send it; a count longer than the header's chain never matches, so
+ * that request falls back to the shared bucket.
  */
 function trustedProxyHops(): number {
   const hops = Number(process.env.SCOPE_GUARD_TRUSTED_PROXY_HOPS ?? 0);
@@ -73,17 +73,16 @@ function trustedProxyHops(): number {
 /**
  * The client identity used for throttling.
  *
- * X-Forwarded-For is only read when the deployment declares how many proxies
- * append to it, and then only the entry written by the outermost trusted proxy
+ * X-Forwarded-For is only read when `trustedHops` says how many proxies append
+ * to it, and then only the entry written by the outermost trusted proxy
  * (counted from the right) is used. Anything a client prepends is ignored, so a
- * caller cannot choose its own bucket. When the address cannot be established
- * the request falls into one shared bucket rather than an invented one.
+ * caller cannot choose its own bucket. When no address can be established the
+ * request falls into one shared bucket rather than an invented one.
  */
-function getClientKey(req: Request): string {
-  const hops = trustedProxyHops();
-  if (hops === 0) return SHARED_CLIENT_KEY;
+function getClientKey(req: Request, trustedHops: number): string {
+  if (trustedHops === 0) return SHARED_CLIENT_KEY;
   const chain = (req.headers.get('x-forwarded-for') ?? '').split(',');
-  const client = chain[chain.length - hops]?.trim();
+  const client = chain[chain.length - trustedHops]?.trim();
   return client !== undefined && isIP(client) !== 0 ? client : SHARED_CLIENT_KEY;
 }
 
@@ -313,12 +312,23 @@ export type AuthResult =
     }
   | {
       readonly ok: false;
-      readonly status: 401 | 429;
+      readonly status: 401 | 429 | 503;
       readonly error: string;
     };
 
 export function authenticateRequest(req: Request): AuthResult {
-  const clientKey = getClientKey(req);
+  const trustedHops = trustedProxyHops();
+  // Same contract as the auth secret and the host allowlist: production needs a
+  // usable proxy count. Without one every client shares a single failure budget,
+  // where 30 wrong tokens lock every valid login out, so nothing authenticates.
+  if (trustedHops === 0 && process.env.NODE_ENV === 'production') {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Authentication is not configured',
+    };
+  }
+  const clientKey = getClientKey(req, trustedHops);
   const authHeader = req.headers.get('authorization');
   const cookieHeader = req.headers.get('cookie');
 

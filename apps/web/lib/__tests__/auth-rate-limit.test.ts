@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authenticateRequest } from '@/lib/auth';
 
 const FAILURE_MAP_KEY = '__scopeGuardAuthFailures';
@@ -31,12 +31,11 @@ const cookie = (value = 'sg_session=sg1.forged.signature') => ({ cookie: value }
 describe('authentication failure rate limiting', () => {
   beforeEach(() => {
     delete (globalThis as Record<string, unknown>)[FAILURE_MAP_KEY];
-    delete process.env.SCOPE_GUARD_TRUSTED_PROXY_HOPS;
   });
 
   afterEach(() => {
     delete (globalThis as Record<string, unknown>)[FAILURE_MAP_KEY];
-    delete process.env.SCOPE_GUARD_TRUSTED_PROXY_HOPS;
+    vi.unstubAllEnvs();
   });
 
   it('ignores X-Forwarded-For unless a proxy count is configured', () => {
@@ -50,7 +49,7 @@ describe('authentication failure rate limiting', () => {
   });
 
   it('keys on the entry appended by the outermost trusted proxy', () => {
-    process.env.SCOPE_GUARD_TRUSTED_PROXY_HOPS = '1';
+    vi.stubEnv('SCOPE_GUARD_TRUSTED_PROXY_HOPS', '1');
 
     // One client behind the proxy, rotating the prefix it sends itself.
     for (let i = 0; i < MAX_FAILURES; i++) {
@@ -61,7 +60,7 @@ describe('authentication failure rate limiting', () => {
   });
 
   it('falls back to one shared bucket when no trusted address is present', () => {
-    process.env.SCOPE_GUARD_TRUSTED_PROXY_HOPS = '2';
+    vi.stubEnv('SCOPE_GUARD_TRUSTED_PROXY_HOPS', '2');
 
     // Missing, malformed, and too-short chains all share the same bucket.
     expect(attempt(bearer())).toBe(401);
@@ -88,8 +87,17 @@ describe('authentication failure rate limiting', () => {
     expect(attempt(cookie('sg_session=one; sg_session=two'))).toBe(429);
   });
 
+  it('refuses to authenticate in production without a trusted proxy count', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    expect(attempt(bearer())).toBe(503);
+
+    // A usable count is the only thing standing in the way.
+    vi.stubEnv('SCOPE_GUARD_TRUSTED_PROXY_HOPS', '1');
+    expect(attempt(bearer('203.0.113.7'))).toBe(401);
+  });
+
   it('bounds the failure map by evicting the least recently seen clients', () => {
-    process.env.SCOPE_GUARD_TRUSTED_PROXY_HOPS = '1';
+    vi.stubEnv('SCOPE_GUARD_TRUSTED_PROXY_HOPS', '1');
 
     for (let i = 0; i < MAX_TRACKED_KEYS + 1_000; i++) {
       attempt(bearer(`2001:db8::${i.toString(16)}`));
