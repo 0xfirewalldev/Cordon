@@ -4,9 +4,13 @@
 #   docker compose up -d --build
 #   open http://localhost:3000
 #
-# Published on loopback only. For anything beyond localhost put a TLS reverse
-# proxy in front (session cookies are Secure in production) and set
-# SCOPE_GUARD_ALLOWED_HOSTS to the public host:port.
+# Published on loopback only, through the `front` proxy. The app itself is not
+# reachable from the host: its auth rate limit is keyed on the client address,
+# and `next start` only fills X-Forwarded-For when it is absent, so a client
+# could otherwise choose its own bucket. `front` always overwrites the header.
+# For anything beyond localhost replace `front` with a TLS reverse proxy that
+# also sets X-Forwarded-For, and set SCOPE_GUARD_ALLOWED_HOSTS to the public
+# host:port.
 
 services:
   cordon:
@@ -19,13 +23,12 @@ services:
     env_file: .env
     environment:
       SCOPE_GUARD_ALLOWED_HOSTS: ${SCOPE_GUARD_ALLOWED_HOSTS:-localhost:3000,127.0.0.1:3000}
-      # Required in production (the image runs NODE_ENV=production) because the
-      # auth rate limit is keyed on the client address. A direct request has one
-      # entry: `next start` fills X-Forwarded-For from the connection. Raise this
-      # by one for each reverse proxy you put in front.
+      # `front` writes one X-Forwarded-For entry, overwriting whatever the
+      # client sent. Required: the image runs NODE_ENV=production, where a
+      # request without a usable address is refused with 503.
       SCOPE_GUARD_TRUSTED_PROXY_HOPS: ${SCOPE_GUARD_TRUSTED_PROXY_HOPS:-1}
-    ports:
-      - '127.0.0.1:3000:3000'
+    expose:
+      - '3000'
     volumes:
       - cordon-data:/data # SQLite audit/findings DB
       - cordon-anchor:/anchor # signed checkpoint log (separate on purpose)
@@ -36,6 +39,30 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+
+  front:
+    image: cordon:local
+    command: ['node', '/front-door.mjs']
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - cordon
+    environment:
+      UPSTREAM_HOST: cordon
+      UPSTREAM_PORT: '3000'
+      PORT: '8080'
+    ports:
+      - '127.0.0.1:3000:8080'
+    volumes:
+      - ./infra/docker/front-door.mjs:/front-door.mjs:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      disable: true # the image's probe targets the app port
 
 volumes:
   cordon-data:

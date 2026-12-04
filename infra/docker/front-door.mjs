@@ -1,0 +1,117 @@
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Front door for the docker-compose quickstart.
+ *
+ * The app's authentication rate limit is keyed on the client address, which it
+ * can only read from X-Forwarded-For. `next start` fills that header from the
+ * connection only when it is absent, so a client that sends its own value picks
+ * its own bucket. This proxy is the only published way in and always overwrites
+ * the header with the address it accepted the connection from.
+ *
+ * `SCOPE_GUARD_TRUSTED_PROXY_HOPS=1` on the app then means "the one entry this
+ * proxy wrote".
+ */
+
+// RFC 9110 §7.6.1: these describe a single connection and are never forwarded.
+const HOP_BY_HOP = [
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+];
+
+/** Drop hop-by-hop headers, including any that `Connection` nominates. */
+function endToEndHeaders(headers) {
+  const strip = new Set(HOP_BY_HOP);
+  for (const token of String(headers.connection ?? '').split(',')) {
+    const name = token.trim().toLowerCase();
+    if (name) strip.add(name);
+  }
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !strip.has(name.toLowerCase()))
+  );
+}
+
+export function startFrontDoor({
+  upstreamHost,
+  upstreamPort,
+  host = '0.0.0.0',
+  port = 8080,
+  requestTimeoutMs = 30_000,
+  upstreamTimeoutMs = 30_000,
+}) {
+  const server = http.createServer((req, res) => {
+    let settled = false;
+
+    const upstream = http.request(
+      {
+        host: upstreamHost,
+        port: upstreamPort,
+        method: req.method,
+        path: req.url,
+        headers: {
+          ...endToEndHeaders(req.headers),
+          // Overwrite, never append: whatever the client sent is discarded.
+          'x-forwarded-for': req.socket.remoteAddress ?? '',
+        },
+      },
+      upstreamRes => {
+        res.writeHead(upstreamRes.statusCode ?? 502, endToEndHeaders(upstreamRes.headers));
+        upstreamRes.pipe(res);
+      }
+    );
+
+    const fail = (status, message) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(requestTimer);
+      upstream.destroy();
+      if (res.headersSent) res.destroy();
+      else res.writeHead(status, { 'content-type': 'text/plain', connection: 'close' }).end(message);
+    };
+
+    // The whole request, body included, must arrive within the request timeout.
+    const requestTimer = setTimeout(() => fail(408, 'Request Timeout'), requestTimeoutMs);
+    req.on('end', () => clearTimeout(requestTimer));
+    res.on('close', () => clearTimeout(requestTimer));
+
+    // And the app must answer within the upstream timeout.
+    upstream.setTimeout(upstreamTimeoutMs, () => fail(504, 'Gateway Timeout'));
+
+    upstream.on('error', () => fail(502, 'Bad Gateway'));
+    req.on('aborted', () => upstream.destroy());
+    req.pipe(upstream);
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve({
+        port: server.address().port,
+        close: () =>
+          new Promise(done => {
+            server.closeAllConnections();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const upstreamPort = Number(process.env.UPSTREAM_PORT ?? 3000);
+  startFrontDoor({
+    upstreamHost: process.env.UPSTREAM_HOST ?? '127.0.0.1',
+    upstreamPort,
+    port: Number(process.env.PORT ?? 8080),
+  }).then(({ port }) =>
+    console.log(`front door on :${port} -> ${process.env.UPSTREAM_HOST ?? '127.0.0.1'}:${upstreamPort}`)
+  );
+}
