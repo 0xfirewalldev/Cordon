@@ -48,11 +48,14 @@ services:
     init: true
     restart: unless-stopped
     depends_on:
-      - cordon
+      cordon:
+        condition: service_healthy
     environment:
       UPSTREAM_HOST: cordon
       UPSTREAM_PORT: '3000'
       PORT: '8080'
+      # Read by the healthcheck below, so it sends a Host the app allows.
+      SCOPE_GUARD_ALLOWED_HOSTS: ${SCOPE_GUARD_ALLOWED_HOSTS:-localhost:3000,127.0.0.1:3000}
     ports:
       - '127.0.0.1:3000:8080'
     read_only: true
@@ -61,8 +64,23 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    # The image's own probe targets the app port, so check through the door
+    # instead: it proves the door is listening and that the app answers what
+    # the door forwards.
     healthcheck:
-      disable: true # the image's probe targets the app port
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const http = require('http');
+          const host = (process.env.SCOPE_GUARD_ALLOWED_HOSTS || 'localhost:3000').split(',')[0].trim();
+          http.get({ host: '127.0.0.1', port: Number(process.env.PORT ?? 8080), path: '/', headers: { host } },
+            r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1));
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 volumes:
   cordon-data:

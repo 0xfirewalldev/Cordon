@@ -33,7 +33,9 @@ jobs:
       - name: Build and start the stack
         run: |
           cp .env.example .env
-          docker compose up -d --build
+          # --wait blocks until the app and the door both report healthy, and
+          # fails the job if either never does.
+          docker compose up -d --build --wait
       - name: Ship only what the front door needs from infra
         run: |
           docker run --rm cordon:local sh -c '
@@ -44,18 +46,6 @@ jobs:
             ! test -e /app/infra/docker/egress-iptables.sh &&
             ! test -e /app/infra/sandbox
           '
-      - name: Wait for the front door
-        run: |
-          for _ in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/auth/session || true)
-            if [ "$code" != "000" ]; then
-              echo "front door answered $code"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "front door never answered"
-          exit 1
       - name: Refuses a request without credentials
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/engagements)
