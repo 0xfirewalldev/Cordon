@@ -12,10 +12,20 @@ import { getRuntime } from '@/lib/runtime';
 const UNAUDITED_FINISH_ERROR =
   'Run completed but its completion could not be audited';
 
+/** The tool output as a value, so it can be kept next to the audit error. */
+function storedOutputValue(outputText: string | undefined): unknown {
+  if (outputText === undefined) return null;
+  try {
+    return JSON.parse(outputText) as unknown;
+  } catch {
+    return outputText;
+  }
+}
+
 /**
  * What a completed run is stored as. An unaudited finish cannot be proven
- * later, so it is stored as failed with the reason rather than the tool's own
- * result; both the sync and the async path go through this one decision.
+ * later, so it is stored as failed with the reason, keeping the tool output
+ * under `output`; both the sync and the async path go through this decision.
  */
 function storedRunOutcome(res: {
   readonly runResult: {
@@ -29,7 +39,10 @@ function storedRunOutcome(res: {
     return {
       status: 'failed',
       exitCode: 1,
-      outputText: JSON.stringify({ error: UNAUDITED_FINISH_ERROR }),
+      outputText: JSON.stringify({
+        output: storedOutputValue(res.outputText),
+        error: UNAUDITED_FINISH_ERROR,
+      }),
     };
   }
   return {

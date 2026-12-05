@@ -493,8 +493,16 @@ describe('web API routes security & workflow', () => {
       const stored = await readStoredRun(engId, body.run.id);
       expect(stored?.status).toBe('failed');
       expect(stored?.exitCode).toBe(1);
-      expect(JSON.parse(stored!.outputText!)).toEqual({
-        error: 'Run completed but its completion could not be audited',
+      const recorded = JSON.parse(stored!.outputText!) as {
+        output: unknown;
+        error: string;
+      };
+      expect(recorded.error).toBe(
+        'Run completed but its completion could not be audited'
+      );
+      // What the tool did is still there, next to the error.
+      expect(recorded.output).toMatchObject({
+        data: { host: '127.0.0.1', port: 9 },
       });
     } finally {
       rt.audit.append = append;
@@ -538,8 +546,15 @@ describe('web API routes security & workflow', () => {
 
       expect(stored?.status).toBe('failed');
       expect(stored?.exitCode).toBe(1);
-      expect(JSON.parse(stored!.outputText!)).toEqual({
-        error: 'Run completed but its completion could not be audited',
+      const recorded = JSON.parse(stored!.outputText!) as {
+        output: unknown;
+        error: string;
+      };
+      expect(recorded.error).toBe(
+        'Run completed but its completion could not be audited'
+      );
+      expect(recorded.output).toMatchObject({
+        data: { host: '127.0.0.1', port: 9 },
       });
     } finally {
       rt.audit.append = append;
