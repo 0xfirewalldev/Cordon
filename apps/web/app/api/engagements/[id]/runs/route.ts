@@ -12,6 +12,35 @@ import { getRuntime } from '@/lib/runtime';
 const UNAUDITED_FINISH_ERROR =
   'Run completed but its completion could not be audited';
 
+/**
+ * What a completed run is stored as. An unaudited finish cannot be proven
+ * later, so it is stored as failed with the reason rather than the tool's own
+ * result; both the sync and the async path go through this one decision.
+ */
+function storedRunOutcome(res: {
+  readonly runResult: {
+    readonly auditedFinish: boolean;
+    readonly status: string;
+    readonly exitCode?: number;
+  };
+  readonly outputText?: string;
+}): { status: string; exitCode?: number; outputText?: string } {
+  if (!res.runResult.auditedFinish) {
+    return {
+      status: 'failed',
+      exitCode: 1,
+      outputText: JSON.stringify({ error: UNAUDITED_FINISH_ERROR }),
+    };
+  }
+  return {
+    status: res.runResult.status,
+    ...(res.runResult.exitCode !== undefined
+      ? { exitCode: res.runResult.exitCode }
+      : {}),
+    ...(res.outputText !== undefined ? { outputText: res.outputText } : {}),
+  };
+}
+
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
@@ -231,24 +260,6 @@ export async function POST(
       slotRelease = undefined; // transferred to background job
       void executeJob()
         .then((res) => {
-          // The 202 already told the caller the run is underway, so an unaudited
-          // finish can only show up in the stored run: record it as failed with
-          // the reason, rather than the tool's unproven status.
-          const outcome = res.runResult.auditedFinish
-            ? {
-                status: res.runResult.status,
-                ...(res.runResult.exitCode !== undefined
-                  ? { exitCode: res.runResult.exitCode }
-                  : {}),
-                ...(res.outputText !== undefined
-                  ? { outputText: res.outputText }
-                  : {}),
-              }
-            : {
-                status: 'failed',
-                exitCode: 1,
-                outputText: JSON.stringify({ error: UNAUDITED_FINISH_ERROR }),
-              };
           rt.runs.updateRun(
             {
               id: res.runResult.runId,
@@ -258,7 +269,7 @@ export async function POST(
               target: parsed.data.target,
               scopeVersionId: activeScope.id,
               scopeVersionHash: activeScope.hash,
-              ...outcome,
+              ...storedRunOutcome(res),
               startedAt,
               finishedAt: res.finishedAt,
             },
@@ -291,6 +302,7 @@ export async function POST(
 
     const res = await executeJob();
     slotRelease = undefined;
+    const outcome = storedRunOutcome(res);
     rt.runs.saveRun(
       {
         id: res.runResult.runId,
@@ -300,13 +312,9 @@ export async function POST(
         target: parsed.data.target,
         scopeVersionId: activeScope.id,
         scopeVersionHash: activeScope.hash,
-        status: res.runResult.status,
-        ...(res.runResult.exitCode !== undefined
-          ? { exitCode: res.runResult.exitCode }
-          : {}),
+        ...outcome,
         startedAt,
         finishedAt: res.finishedAt,
-        ...(res.outputText !== undefined ? { outputText: res.outputText } : {}),
       },
       res.runResult.connectionLogs
     );
@@ -317,7 +325,7 @@ export async function POST(
       return NextResponse.json(
         {
           error: UNAUDITED_FINISH_ERROR,
-          run: { id: res.runResult.runId, status: res.runResult.status },
+          run: { id: res.runResult.runId, status: outcome.status },
         },
         { status: 500 }
       );

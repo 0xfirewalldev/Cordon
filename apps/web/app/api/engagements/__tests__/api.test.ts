@@ -430,6 +430,27 @@ describe('web API routes security & workflow', () => {
     return engId;
   }
 
+  type StoredRun = {
+    id: string;
+    status: string;
+    exitCode?: number;
+    outputText?: string;
+  };
+
+  async function readStoredRun(
+    engId: string,
+    runId: string
+  ): Promise<StoredRun | undefined> {
+    const res = await getEngagement(
+      makeReq(`http://localhost:3000/api/engagements/${engId}`, {
+        token: 'token-alice',
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    const body = (await res.json()) as { runs: StoredRun[] };
+    return body.runs.find((run) => run.id === runId);
+  }
+
   it('returns 500 when the run_finished audit record cannot be written', async () => {
     const engId = await createRunnableEngagement('Unaudited Run');
 
@@ -461,8 +482,20 @@ describe('web API routes security & workflow', () => {
     try {
       const res = await runRequest();
       expect(res.status).toBe(500);
-      const body = (await res.json()) as { error: string };
+      const body = (await res.json()) as {
+        error: string;
+        run: { id: string; status: string };
+      };
       expect(body.error).toMatch(/completion could not be audited/);
+      expect(body.run.status).toBe('failed');
+
+      // Stored the same way the async path stores it.
+      const stored = await readStoredRun(engId, body.run.id);
+      expect(stored?.status).toBe('failed');
+      expect(stored?.exitCode).toBe(1);
+      expect(JSON.parse(stored!.outputText!)).toEqual({
+        error: 'Run completed but its completion could not be audited',
+      });
     } finally {
       rt.audit.append = append;
     }
@@ -493,24 +526,14 @@ describe('web API routes security & workflow', () => {
       expect(res.status).toBe(202);
       const { run } = (await res.json()) as { run: { id: string } };
 
-      type StoredRun = {
-        id: string;
-        status: string;
-        exitCode?: number;
-        outputText?: string;
-      };
-      let stored: StoredRun | undefined;
-      for (let attempt = 0; attempt < 100; attempt++) {
-        const engagementRes = await getEngagement(
-          makeReq(`http://localhost:3000/api/engagements/${engId}`, {
-            token: 'token-alice',
-          }),
-          { params: Promise.resolve({ id: engId }) }
-        );
-        const body = (await engagementRes.json()) as { runs: StoredRun[] };
-        stored = body.runs.find((candidate) => candidate.id === run.id);
-        if (stored !== undefined && stored.status !== 'running') break;
+      let stored = await readStoredRun(engId, run.id);
+      for (
+        let attempt = 0;
+        attempt < 100 && stored?.status === 'running';
+        attempt++
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 20));
+        stored = await readStoredRun(engId, run.id);
       }
 
       expect(stored?.status).toBe('failed');
