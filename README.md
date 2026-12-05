@@ -94,6 +94,7 @@ Cordon is organized as an npm workspaces monorepo (`apps/*` and `packages/*`) us
 ### UI (`CordonDashboard.tsx`)
 
 - **Operator Authentication**: Sign in with a Bearer token (`SCOPE_GUARD_TOKENS` or signed `sg1.*` session token) exchanged for an `HttpOnly`, `SameSite=Strict` `sg_session` cookie via `POST /api/auth/session`.
+  - Failed authentications are rate limited per client: 30 per fixed 60-second window, counted before any credential is checked, then `429`. Because the window is fixed rather than sliding, a client that keeps failing across a window boundary can make up to about 60 attempts in a short span (30 at the end of one window, 30 at the start of the next). Behind a proxy the client is the address that proxy wrote into `X-Forwarded-For` (see `SCOPE_GUARD_TRUSTED_PROXY_HOPS`).
 - **Tabs**:
   - `scope`: Build multi-rule scope versions (`include`/`exclude` with `domain`, `wildcard`, `ip`, `cidr` and configurable validity window) and approve pending versions under two-person enforcement.
   - `run`: Select a tool (`http-probe`, `http-head`, `port-check`), enter a target, execute a gated run, and inspect formatted output.
