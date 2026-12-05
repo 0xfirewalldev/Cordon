@@ -296,6 +296,18 @@ export async function POST(
       res.runResult.connectionLogs
     );
 
+    if (!res.runResult.auditedFinish) {
+      // The run happened but its finish is not in the audit log, so it cannot be
+      // proven later. Report that as a failure rather than a completed run.
+      return NextResponse.json(
+        {
+          error: 'Run completed but its completion could not be audited',
+          run: { id: res.runResult.runId, status: res.runResult.status },
+        },
+        { status: 500 }
+      );
+    }
+
     return NextResponse.json({
       run: {
         id: res.runResult.runId,
