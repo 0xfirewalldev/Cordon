@@ -7,10 +7,8 @@ import { getTool, type ToolOutput } from '@scope-guard/tools';
 import { authenticateRequest, authorizeEngagement } from '@/lib/auth';
 import { guardStateChangingRequest, handleApiError } from '@/lib/http-guard';
 import { acquireRunSlot } from '@/lib/run-manager';
+import { UNAUDITED_FINISH_MESSAGE } from '@/lib/run-messages';
 import { getRuntime } from '@/lib/runtime';
-
-const UNAUDITED_FINISH_ERROR =
-  'Run completed but its completion could not be audited';
 
 /** The tool output as a value, so it can be kept next to the audit error. */
 function storedOutputValue(outputText: string | undefined): unknown {
@@ -41,7 +39,7 @@ function storedRunOutcome(res: {
       exitCode: 1,
       outputText: JSON.stringify({
         output: storedOutputValue(res.outputText),
-        error: UNAUDITED_FINISH_ERROR,
+        error: UNAUDITED_FINISH_MESSAGE,
       }),
     };
   }
@@ -337,7 +335,7 @@ export async function POST(
       // proven later. Report that as a failure rather than a completed run.
       return NextResponse.json(
         {
-          error: UNAUDITED_FINISH_ERROR,
+          error: UNAUDITED_FINISH_MESSAGE,
           run: { id: res.runResult.runId, status: outcome.status },
         },
         { status: 500 }

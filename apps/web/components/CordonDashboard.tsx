@@ -37,6 +37,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { UNAUDITED_FINISH_MESSAGE } from '@/lib/run-messages';
 
 type EngagementRole = 'lead' | 'approver' | 'tester';
 
@@ -183,9 +184,6 @@ function statusBadgeVariant(
       return 'secondary';
   }
 }
-
-const UNAUDITED_RUN_MESSAGE =
-  'Run completed but its completion could not be audited';
 
 function formatRunOutput(outputText: string): string {
   try {
@@ -1230,7 +1228,7 @@ export function CordonDashboard() {
                                 {formatRunOutput(run.outputText)}
                               </pre>
                               {run.outputText.includes(
-                                UNAUDITED_RUN_MESSAGE
+                                UNAUDITED_FINISH_MESSAGE
                               ) && (
                                 <p className="text-xs text-amber-400">
                                   Warning: this run finished, but the audit log
