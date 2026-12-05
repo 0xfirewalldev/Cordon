@@ -356,14 +356,17 @@ describe('web API routes security & workflow', () => {
     expect(scopeAfterClose.status).toBe(409);
   });
 
-  it('returns 500 when the run_finished audit record cannot be written', async () => {
-    // An approved scope, and a target the run cannot actually reach: the run
-    // fails, but it still reaches the run_finished append, which is the point.
+  /**
+   * An engagement with a tester and an approved scope over a target the run
+   * cannot actually reach, so a run fails quickly yet still reaches the
+   * run_finished append, which is what these tests turn on.
+   */
+  async function createRunnableEngagement(name: string): Promise<string> {
     const createRes = await createEngagement(
       makeReq('http://localhost:3000/api/engagements', {
         method: 'POST',
         token: 'token-alice',
-        body: { name: 'Unaudited Run' },
+        body: { name },
       })
     );
     expect(createRes.status).toBe(201);
@@ -424,6 +427,11 @@ describe('web API routes security & workflow', () => {
       { params: Promise.resolve({ id: engId, scopeId: scopeVersion.id }) }
     );
     expect(approveRes.status).toBe(200);
+    return engId;
+  }
+
+  it('returns 500 when the run_finished audit record cannot be written', async () => {
+    const engId = await createRunnableEngagement('Unaudited Run');
 
     const runRequest = () =>
       startRun(
@@ -455,6 +463,61 @@ describe('web API routes security & workflow', () => {
       expect(res.status).toBe(500);
       const body = (await res.json()) as { error: string };
       expect(body.error).toMatch(/completion could not be audited/);
+    } finally {
+      rt.audit.append = append;
+    }
+  });
+
+  it('records an async run whose finish cannot be audited as failed', async () => {
+    const engId = await createRunnableEngagement('Unaudited Async Run');
+
+    const rt = getRuntime();
+    const append = rt.audit.append;
+    rt.audit.append = async (event) =>
+      event.type === 'run_finished'
+        ? { ok: false, code: 'STORE_ERROR', message: 'injected failure' }
+        : append.call(rt.audit, event);
+    try {
+      const res = await startRun(
+        makeReq(
+          `http://localhost:3000/api/engagements/${engId}/runs?async=true`,
+          {
+            method: 'POST',
+            token: 'token-carol',
+            body: { tool: 'port-check', target: '127.0.0.1:9' },
+          }
+        ),
+        { params: Promise.resolve({ id: engId }) }
+      );
+      // The caller gets a 202, so the unaudited finish has to show in the run.
+      expect(res.status).toBe(202);
+      const { run } = (await res.json()) as { run: { id: string } };
+
+      type StoredRun = {
+        id: string;
+        status: string;
+        exitCode?: number;
+        outputText?: string;
+      };
+      let stored: StoredRun | undefined;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const engagementRes = await getEngagement(
+          makeReq(`http://localhost:3000/api/engagements/${engId}`, {
+            token: 'token-alice',
+          }),
+          { params: Promise.resolve({ id: engId }) }
+        );
+        const body = (await engagementRes.json()) as { runs: StoredRun[] };
+        stored = body.runs.find((candidate) => candidate.id === run.id);
+        if (stored !== undefined && stored.status !== 'running') break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      expect(stored?.status).toBe('failed');
+      expect(stored?.exitCode).toBe(1);
+      expect(JSON.parse(stored!.outputText!)).toEqual({
+        error: 'Run completed but its completion could not be audited',
+      });
     } finally {
       rt.audit.append = append;
     }

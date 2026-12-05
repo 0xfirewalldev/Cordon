@@ -9,6 +9,9 @@ import { guardStateChangingRequest, handleApiError } from '@/lib/http-guard';
 import { acquireRunSlot } from '@/lib/run-manager';
 import { getRuntime } from '@/lib/runtime';
 
+const UNAUDITED_FINISH_ERROR =
+  'Run completed but its completion could not be audited';
+
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
@@ -228,6 +231,24 @@ export async function POST(
       slotRelease = undefined; // transferred to background job
       void executeJob()
         .then((res) => {
+          // The 202 already told the caller the run is underway, so an unaudited
+          // finish can only show up in the stored run: record it as failed with
+          // the reason, rather than the tool's unproven status.
+          const outcome = res.runResult.auditedFinish
+            ? {
+                status: res.runResult.status,
+                ...(res.runResult.exitCode !== undefined
+                  ? { exitCode: res.runResult.exitCode }
+                  : {}),
+                ...(res.outputText !== undefined
+                  ? { outputText: res.outputText }
+                  : {}),
+              }
+            : {
+                status: 'failed',
+                exitCode: 1,
+                outputText: JSON.stringify({ error: UNAUDITED_FINISH_ERROR }),
+              };
           rt.runs.updateRun(
             {
               id: res.runResult.runId,
@@ -237,15 +258,9 @@ export async function POST(
               target: parsed.data.target,
               scopeVersionId: activeScope.id,
               scopeVersionHash: activeScope.hash,
-              status: res.runResult.status,
-              ...(res.runResult.exitCode !== undefined
-                ? { exitCode: res.runResult.exitCode }
-                : {}),
+              ...outcome,
               startedAt,
               finishedAt: res.finishedAt,
-              ...(res.outputText !== undefined
-                ? { outputText: res.outputText }
-                : {}),
             },
             res.runResult.connectionLogs
           );
@@ -301,7 +316,7 @@ export async function POST(
       // proven later. Report that as a failure rather than a completed run.
       return NextResponse.json(
         {
-          error: 'Run completed but its completion could not be audited',
+          error: UNAUDITED_FINISH_ERROR,
           run: { id: res.runResult.runId, status: res.runResult.status },
         },
         { status: 500 }
