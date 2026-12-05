@@ -52,9 +52,9 @@ export function createFileCheckpointAnchor(options: {
     }
     const stat = fs.statSync(options.filePath);
     if (stat.size < readOffset) {
-      // File was truncated externally; reset and rescan
-      cache.clear();
-      readOffset = 0;
+      // A shorter log would rewind the head to an older record, hiding the
+      // records that were removed. Fail instead of silently trusting it.
+      throw new Error('Checkpoint anchor log was truncated');
     }
     if (stat.size === readOffset) {
       return;
