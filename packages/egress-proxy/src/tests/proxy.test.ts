@@ -15,7 +15,11 @@ function sendHttpViaProxy(
     headers?: Record<string, string>;
     body?: string;
   }
-): Promise<{ statusCode: number; body: string }> {
+): Promise<{
+  statusCode: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -31,6 +35,7 @@ function sendHttpViaProxy(
         res.on('end', () => {
           resolve({
             statusCode: res.statusCode ?? 0,
+            headers: res.headers,
             body: Buffer.concat(chunks).toString('utf8'),
           });
         });
@@ -63,7 +68,9 @@ function sendConnectViaProxy(
   });
 }
 
-async function startTestHttpServer(): Promise<{
+async function startTestHttpServer(
+  responseHeaders: http.OutgoingHttpHeaders = {}
+): Promise<{
   port: number;
   received: Array<{
     method: string;
@@ -83,7 +90,7 @@ async function startTestHttpServer(): Promise<{
       url: req.url ?? '',
       headers: req.headers,
     });
-    res.writeHead(200, { 'content-type': 'application/json' });
+    res.writeHead(200, { 'content-type': 'application/json', ...responseHeaders });
     res.end(JSON.stringify({ ok: true, host: req.headers.host }));
   });
   await new Promise<void>(resolve => {
@@ -229,6 +236,38 @@ describe('egress-proxy', () => {
       hostHeader: 'api.example.com',
       statusCode: 200,
     });
+  });
+
+  it('strips hop-by-hop headers from the upstream response', async () => {
+    const target = await startTestHttpServer({
+      connection: 'x-nominated',
+      'x-nominated': 'secret',
+      'proxy-authenticate': 'Basic realm="upstream"',
+      te: 'trailers',
+      'x-keep': 'kept',
+    });
+    cleanups.push(() => target.close());
+
+    const proxy = trackProxy(
+      await startEgressProxy({
+        allowDeniedRanges: true,
+        allowlist: [`127.0.0.1:${target.port}`],
+      })
+    );
+
+    const res = await sendHttpViaProxy(proxy.address!.port, {
+      targetUrl: `http://127.0.0.1:${target.port}/items`,
+      headers: { host: 'upstream.example' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['x-nominated']).toBeUndefined();
+    expect(res.headers['proxy-authenticate']).toBeUndefined();
+    expect(res.headers.te).toBeUndefined();
+    // The proxy writes its own Connection header; it must not be the upstream's.
+    expect(res.headers.connection ?? '').not.toContain('x-nominated');
+    expect(res.headers['x-keep']).toBe('kept');
+    expect(JSON.parse(res.body)).toEqual({ ok: true, host: 'upstream.example' });
   });
 
   it('tunnels TCP over HTTP CONNECT to allowlisted ip:port', async () => {
@@ -475,8 +514,11 @@ describe('egress-proxy', () => {
     expect(authedHttp.statusCode).toBe(200);
   });
 
-  it('blocks CGNAT/Alibaba metadata, ULA/AWS IPv6 IMDS, 6to4, Teredo, reserved, IETF, and Azure wireserver ranges', async () => {
+  it('blocks RFC 1918 private, CGNAT/Alibaba metadata, ULA/AWS IPv6 IMDS, 6to4, Teredo, reserved, IETF, and Azure wireserver ranges', async () => {
     const targets = [
+      '10.0.0.5:80',
+      '172.16.4.1:80',
+      '192.168.1.1:80',
       '100.100.100.200:80',
       '[fd00:ec2::254]:80',
       '[2002::1]:80',
