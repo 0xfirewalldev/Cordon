@@ -24,3 +24,56 @@ jobs:
       - run: npm --workspace=@scope-guard/web run lint
       - run: npm --workspace=@scope-guard/web run build
       - run: npm audit --audit-level=high
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the stack
+        run: |
+          cp .env.example .env
+          docker compose up -d --build
+      - name: Wait for the front door
+        run: |
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/auth/session || true)
+            if [ "$code" != "000" ]; then
+              echo "front door answered $code"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "front door never answered"
+          exit 1
+      - name: Refuses a request without credentials
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/engagements)
+          echo "status=$code"
+          test "$code" = "401"
+      - name: Rate limits failed logins through the front door
+        run: |
+          # Each attempt forges a different X-Forwarded-For. The door must
+          # overwrite it, or every attempt would get its own budget. 30
+          # failures are allowed per window; the 31st is refused.
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H 'Authorization: Bearer not-a-token' \
+              -H "X-Forwarded-For: 203.0.113.$i" \
+              http://127.0.0.1:3000/api/engagements)
+            if [ "$code" != "401" ]; then
+              echo "attempt $i: expected 401, got $code"
+              exit 1
+            fi
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H 'Authorization: Bearer not-a-token' \
+            -H 'X-Forwarded-For: 198.51.100.7' \
+            http://127.0.0.1:3000/api/engagements)
+          echo "after the budget: $code"
+          test "$code" = "429"
+      - name: Stop the stack
+        if: always()
+        run: |
+          docker compose logs --no-color
+          docker compose down -v
