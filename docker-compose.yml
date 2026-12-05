@@ -1,8 +1,12 @@
 # Cordon: web app with in-process gate, egress proxy and audit log.
 #
 #   cp .env.example .env     # then fill in the secrets (see file)
-#   docker compose up -d --build
+#   docker compose up -d --build --wait
 #   open http://localhost:3000
+#
+# `--wait` returns once both services report healthy: the door is not started
+# until the app's own probe passes, and the door's probe then requests the app
+# through the door itself.
 #
 # Published on loopback only, through the `front` proxy. The app itself is not
 # reachable from the host: its auth rate limit is keyed on the client address,

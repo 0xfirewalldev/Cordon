@@ -170,6 +170,21 @@ Environment variables for `apps/web`:
 - `SCOPE_GUARD_DB_PATH`: Path to the SQLite database file (defaults to `.data/scope-guard.db`, or `:memory:` for ephemeral runs).
 - `SCOPE_GUARD_CHECKPOINT_PATH`: Path to the append-only signed checkpoint log (defaults to `<dbPath>.checkpoints.jsonl`).
 
+### Run the Docker Compose Stack
+
+```bash
+cp .env.example .env   # then replace the two placeholder secrets
+docker compose up -d --build --wait
+# open http://localhost:3000
+```
+
+Startup is health-gated, so nothing is worth opening until the door reports healthy:
+
+- `cordon` runs the image's probe against the app on port 3000.
+- `front` is not started until `cordon` is healthy (`depends_on: condition: service_healthy`), and its own probe then requests `/` through the door with a `Host` the app allows. A door that cannot reach the app is marked unhealthy, so `--wait` fails instead of leaving a published port that answers 502.
+
+`--wait` blocks until both report healthy and exits non-zero if either never does; without it, `docker compose up -d` returns after the containers start, and the door appears once the app's probe has passed. That is why the CI compose job uses `--wait` instead of polling the port.
+
 ### Running Tests & Typechecks
 
 All packages use TypeScript (`tsc --noEmit`) and Vitest (`vitest run`):
