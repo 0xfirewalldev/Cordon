@@ -18,7 +18,7 @@ import { POST as startRun } from '../[id]/runs/route';
 import { POST as createScope } from '../[id]/scopes/route';
 import { POST as approveScope } from '../[id]/scopes/[scopeId]/approve/route';
 import { getRuntime } from '@/lib/runtime';
-import { storedRunError } from '@/lib/run-messages';
+import { storedFailure } from '@/lib/run-messages';
 
 const TOKENS = {
   'token-alice': { id: 'alice', kind: 'user' },
@@ -560,7 +560,7 @@ describe('web API routes security & workflow', () => {
         data: { host: '127.0.0.1', port: 9 },
       });
       // A polling client sees the same marker the run card warns on.
-      expect(storedRunError(stored!.outputText!)).toBe(recorded.error);
+      expect(storedFailure(stored!.outputText!)?.error).toBe(recorded.error);
     } finally {
       rt.audit.append = append;
     }

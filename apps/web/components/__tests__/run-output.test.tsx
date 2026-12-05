@@ -6,28 +6,32 @@ import {
 } from '@/lib/run-messages';
 import { RunOutput } from '../run-output';
 
-const storedFailure = (error: string): string =>
-  JSON.stringify({
-    output: {
-      ok: false,
-      summary: 'TCP 127.0.0.1:9 (127.0.0.1) unreachable (3ms)',
-      data: { reachable: false, host: '127.0.0.1', port: 9 },
-    },
-    error,
-    exitCode: 1,
-  });
+const toolOutput = {
+  ok: false,
+  summary: 'TCP 127.0.0.1:9 (127.0.0.1) unreachable (3ms)',
+  data: { reachable: false, host: '127.0.0.1', port: 9 },
+};
+
+const storedFailure = (error: string, output: unknown = toolOutput): string =>
+  JSON.stringify({ output, error, exitCode: 1 });
 
 describe('RunOutput', () => {
-  it('warns below the output of a run whose finish could not be audited', () => {
+  it('shows the tool output, not the stored wrapper, for an unaudited run', () => {
     const html = renderToStaticMarkup(
       <RunOutput outputText={storedFailure(UNAUDITED_FINISH_MESSAGE)} />
     );
 
     const outputAt = html.indexOf('unreachable');
     const warningAt = html.indexOf('cannot be proven');
-    // Both are there, and the warning follows the output it is about.
+    // The tool's result, and the warning beneath it.
     expect(outputAt).toBeGreaterThan(-1);
     expect(warningAt).toBeGreaterThan(outputAt);
+    // The wrapper's own fields stay out of the card.
+    expect(html).not.toContain('exitCode');
+    expect(html).not.toContain('"output"');
+    // The reason is stated once, by the note, not echoed from the stored JSON.
+    expect(html.match(/no record of it/g)).toHaveLength(1);
+    expect(html).not.toContain(UNAUDITED_FINISH_MESSAGE);
     // Announced, not only coloured.
     expect(html).toContain('role="status"');
     // The scope tip belongs to a different situation and stays out.
@@ -36,10 +40,13 @@ describe('RunOutput', () => {
 
   it('says a run that threw has no output to review', () => {
     const html = renderToStaticMarkup(
-      <RunOutput outputText={storedFailure(EXECUTION_FAILED_MESSAGE)} />
+      <RunOutput
+        outputText={JSON.stringify({ error: EXECUTION_FAILED_MESSAGE })}
+      />
     );
 
     expect(html).toContain('did not execute');
+    expect(html).not.toContain('<pre');
     expect(html).not.toContain('cannot be proven');
   });
 
@@ -53,7 +60,7 @@ describe('RunOutput', () => {
       />
     );
 
-    expect(html).toContain(UNAUDITED_FINISH_MESSAGE);
+    expect(html).toContain('matched the wording');
     expect(html).not.toContain('cannot be proven');
   });
 
@@ -79,6 +86,8 @@ describe('RunOutput', () => {
     );
 
     expect(html).toContain('RESOLVED_IP_OUT_OF_SCOPE means');
+    // A reason the card does not explain leaves the record alone.
+    expect(html).toContain('example.test resolved to 10.0.0.7');
     expect(html).not.toContain('cannot be proven');
   });
 });

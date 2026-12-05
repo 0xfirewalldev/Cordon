@@ -2,14 +2,17 @@ import type { ReactNode } from 'react';
 import {
   EXECUTION_FAILED_MESSAGE,
   UNAUDITED_FINISH_MESSAGE,
-  storedRunError,
+  storedFailure,
 } from '@/lib/run-messages';
 
-function formatRunOutput(outputText: string): string {
+/** A stored value as readable text: JSON parsed from a string is indented. */
+function formatOutput(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== 'string') return JSON.stringify(value, null, 2);
   try {
-    return JSON.stringify(JSON.parse(outputText), null, 2);
+    return JSON.stringify(JSON.parse(value), null, 2);
   } catch {
-    return outputText;
+    return value;
   }
 }
 
@@ -38,15 +41,21 @@ function failureNote(error: string | undefined): ReactNode {
 /**
  * The output block of a run card, plus the notes that explain it: a run that
  * could not be completed or audited, and a domain that resolved outside scope.
+ * A failed run shows the tool's own output, not the wrapper it is stored in.
  */
 export function RunOutput({ outputText }: { readonly outputText: string }) {
-  const note = failureNote(storedRunError(outputText));
+  const failure = storedFailure(outputText);
+  const note = failureNote(failure?.error);
+  const shown = note === undefined ? outputText : failure?.output;
+  const text = formatOutput(shown);
 
   return (
     <>
-      <pre className="bg-muted/50 border-border overflow-x-auto rounded-lg border p-3 font-mono text-xs break-all whitespace-pre-wrap">
-        {formatRunOutput(outputText)}
-      </pre>
+      {text !== undefined && (
+        <pre className="bg-muted/50 border-border overflow-x-auto rounded-lg border p-3 font-mono text-xs break-all whitespace-pre-wrap">
+          {text}
+        </pre>
+      )}
       {note && (
         <p role="status" className="text-xs text-amber-400">
           {note}
