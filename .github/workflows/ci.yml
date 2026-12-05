@@ -51,6 +51,15 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/engagements)
           echo "status=$code"
           test "$code" = "401"
+      - name: Serves an authenticated request through the door
+        run: |
+          # alice-token is one of the static tokens .env.example configures.
+          code=$(curl -s -o /tmp/engagements.json -w '%{http_code}' \
+            -H 'Authorization: Bearer alice-token' \
+            http://127.0.0.1:3000/api/engagements)
+          echo "status=$code"
+          cat /tmp/engagements.json
+          test "$code" = "200"
       - name: Rate limits failed logins through the front door
         run: |
           # Each attempt forges a different X-Forwarded-For. The door must
