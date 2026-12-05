@@ -34,6 +34,16 @@ jobs:
         run: |
           cp .env.example .env
           docker compose up -d --build
+      - name: Ship only what the front door needs from infra
+        run: |
+          docker run --rm cordon:local sh -c '
+            test -f /app/infra/docker/front-door.mjs &&
+            test -f /app/packages/egress-proxy/src/hop-by-hop.mjs &&
+            ! test -e /app/infra/docker/front-door.test.mjs &&
+            ! test -e /app/infra/docker/runner.Dockerfile &&
+            ! test -e /app/infra/docker/egress-iptables.sh &&
+            ! test -e /app/infra/sandbox
+          '
       - name: Wait for the front door
         run: |
           for _ in $(seq 1 60); do

@@ -12,5 +12,10 @@
 coverage
 Dockerfile
 docker-compose.yml
-# infra/ is kept: the compose front service runs its door from the image.
+# From infra/ the image needs only the door the compose front service runs;
+# the rest there is host-side setup (runner image, iptables, sandbox helper).
+infra/*
+!infra/docker
+infra/docker/*
+!infra/docker/front-door.mjs
 README.md
