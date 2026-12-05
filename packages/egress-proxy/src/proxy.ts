@@ -11,6 +11,7 @@ import {
   type TargetRejectionReason,
 } from './allowlist';
 import { checkDefaultIpDenylist } from './denylist';
+import { endToEndHeaders } from './hop-by-hop.mjs';
 
 export type ConnectionDecisionReason =
   | 'ALLOWED'
@@ -115,12 +116,6 @@ const MAX_LOG_TARGET_LENGTH = 512;
 
 let globalActiveConnections = 0;
 
-const HOP_BY_HOP_PROXY_HEADERS = new Set([
-  'proxy-connection',
-  'proxy-authenticate',
-  'proxy-authorization',
-]);
-
 /**
  * Defense-in-depth lookup function: the egress proxy only ever connects to
  * validated IP literals, so Node must never invoke DNS resolution.
@@ -182,18 +177,6 @@ function writeSocketHttpError(
   } else {
     socket.destroy();
   }
-}
-
-function sanitizeProxyHeaders(
-  headers: http.IncomingHttpHeaders
-): http.OutgoingHttpHeaders {
-  const out: http.OutgoingHttpHeaders = {};
-  for (const [key, value] of Object.entries(headers)) {
-    if (value === undefined) continue;
-    if (HOP_BY_HOP_PROXY_HEADERS.has(key.toLowerCase())) continue;
-    out[key] = value;
-  }
-  return out;
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -474,7 +457,7 @@ export function createEgressProxy(
       lookup: noDnsLookup,
       method,
       path: parsed.path ?? '/',
-      headers: sanitizeProxyHeaders(req.headers),
+      headers: endToEndHeaders(req.headers),
       timeout: connectTimeoutMs,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
@@ -493,7 +476,7 @@ export function createEgressProxy(
         reason: 'ALLOWED',
         statusCode: code,
       });
-      res.writeHead(code, upstreamRes.headers);
+      res.writeHead(code, endToEndHeaders(upstreamRes.headers));
       let bytesRead = 0;
       upstreamRes.on('data', (chunk: Buffer) => {
         bytesRead += chunk.length;

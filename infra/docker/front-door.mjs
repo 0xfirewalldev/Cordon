@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { endToEndHeaders } from '../../packages/egress-proxy/src/hop-by-hop.mjs';
 
 /**
  * Front door for the docker-compose quickstart.
@@ -13,33 +14,6 @@ import { fileURLToPath } from 'node:url';
  * `SCOPE_GUARD_TRUSTED_PROXY_HOPS=1` on the app then means "the one entry this
  * proxy wrote".
  */
-
-// RFC 9110 §7.6.1: these describe a single connection and are never forwarded.
-const HOP_BY_HOP = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
-
-/**
- * Drop hop-by-hop headers, including any that `Connection` nominates. Node
- * lowercases every received name, so no case folding is needed here.
- */
-function endToEndHeaders(headers) {
-  const strip = new Set(HOP_BY_HOP);
-  for (const token of String(headers.connection ?? '').split(',')) {
-    const name = token.trim().toLowerCase();
-    if (name) strip.add(name);
-  }
-  return Object.fromEntries(
-    Object.entries(headers).filter(([name]) => !strip.has(name))
-  );
-}
 
 export function startFrontDoor({
   upstreamHost,
