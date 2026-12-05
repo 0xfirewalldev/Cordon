@@ -37,7 +37,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { UNAUDITED_FINISH_MESSAGE } from '@/lib/run-messages';
+import { RunOutput } from '@/components/run-output';
 
 type EngagementRole = 'lead' | 'approver' | 'tester';
 
@@ -182,14 +182,6 @@ function statusBadgeVariant(
       return 'destructive';
     default:
       return 'secondary';
-  }
-}
-
-function formatRunOutput(outputText: string): string {
-  try {
-    return JSON.stringify(JSON.parse(outputText), null, 2);
-  } catch {
-    return outputText;
   }
 }
 
@@ -1224,29 +1216,7 @@ export function CordonDashboard() {
                           </CardHeader>
                           {run.outputText && (
                             <CardContent className="space-y-2">
-                              <pre className="bg-muted/50 border-border overflow-x-auto rounded-lg border p-3 font-mono text-xs break-all whitespace-pre-wrap">
-                                {formatRunOutput(run.outputText)}
-                              </pre>
-                              {run.outputText.includes(
-                                UNAUDITED_FINISH_MESSAGE
-                              ) && (
-                                <p className="text-xs text-amber-400">
-                                  Warning: this run finished, but the audit log
-                                  has no record of it completing, so its result
-                                  cannot be proven. The output above is what the
-                                  tool produced; treat the run as unverified.
-                                </p>
-                              )}
-                              {run.outputText.includes(
-                                'RESOLVED_IP_OUT_OF_SCOPE'
-                              ) && (
-                                <p className="text-xs text-amber-400">
-                                  Tip: RESOLVED_IP_OUT_OF_SCOPE means the domain
-                                  resolved to an IP not covered by an{' '}
-                                  <code>ip</code> or <code>cidr</code> include
-                                  rule in the active scope.
-                                </p>
-                              )}
+                              <RunOutput outputText={run.outputText} />
                             </CardContent>
                           )}
                         </Card>
