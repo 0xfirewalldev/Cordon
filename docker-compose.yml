@@ -42,9 +42,9 @@ services:
 
   front:
     image: cordon:local
-    # The door imports the egress proxy's hop-by-hop helper by its repo path,
-    # so both files are mounted at that path rather than flattened to root.
-    command: ['node', '/door/infra/docker/front-door.mjs']
+    # The image ships the repo, so the door and the hop-by-hop helper it
+    # imports are read from their repo paths rather than mounted.
+    command: ['node', '/app/infra/docker/front-door.mjs']
     init: true
     restart: unless-stopped
     depends_on:
@@ -55,9 +55,6 @@ services:
       PORT: '8080'
     ports:
       - '127.0.0.1:3000:8080'
-    volumes:
-      - ./infra/docker/front-door.mjs:/door/infra/docker/front-door.mjs:ro
-      - ./packages/egress-proxy/src/hop-by-hop.mjs:/door/packages/egress-proxy/src/hop-by-hop.mjs:ro
     read_only: true
     tmpfs:
       - /tmp

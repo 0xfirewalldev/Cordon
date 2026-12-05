@@ -12,5 +12,5 @@
 coverage
 Dockerfile
 docker-compose.yml
-infra
+# infra/ is kept: the compose front service runs its door from the image.
 README.md
