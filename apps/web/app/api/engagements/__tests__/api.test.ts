@@ -17,6 +17,7 @@ import { GET as getReport } from '../[id]/report/route';
 import { POST as startRun } from '../[id]/runs/route';
 import { POST as createScope } from '../[id]/scopes/route';
 import { POST as approveScope } from '../[id]/scopes/[scopeId]/approve/route';
+import { getRuntime } from '@/lib/runtime';
 
 const TOKENS = {
   'token-alice': { id: 'alice', kind: 'user' },
@@ -353,6 +354,110 @@ describe('web API routes security & workflow', () => {
       { params: Promise.resolve({ id: engId }) }
     );
     expect(scopeAfterClose.status).toBe(409);
+  });
+
+  it('returns 500 when the run_finished audit record cannot be written', async () => {
+    // An approved scope, and a target the run cannot actually reach: the run
+    // fails, but it still reaches the run_finished append, which is the point.
+    const createRes = await createEngagement(
+      makeReq('http://localhost:3000/api/engagements', {
+        method: 'POST',
+        token: 'token-alice',
+        body: { name: 'Unaudited Run' },
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const { engagement } = (await createRes.json()) as {
+      engagement: { id: string };
+    };
+    const engId = engagement.id;
+
+    const assignBob = await assignMember(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/members`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: { actor: { kind: 'user', id: 'bob' }, role: 'approver' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(assignBob.status).toBe(201);
+
+    const assignCarol = await assignMember(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/members`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: { actor: { kind: 'user', id: 'carol' }, role: 'tester' },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(assignCarol.status).toBe(201);
+
+    const now = Date.now();
+    const scopeRes = await createScope(
+      makeReq(`http://localhost:3000/api/engagements/${engId}/scopes`, {
+        method: 'POST',
+        token: 'token-alice',
+        body: {
+          notBefore: now - 60_000,
+          notAfter: now + 3_600_000,
+          rules: [
+            {
+              id: 'r-ip',
+              effect: 'include',
+              targetType: 'ip',
+              pattern: '127.0.0.1',
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ id: engId }) }
+    );
+    expect(scopeRes.status).toBe(201);
+    const { scopeVersion } = (await scopeRes.json()) as {
+      scopeVersion: { id: string };
+    };
+    const approveRes = await approveScope(
+      makeReq(
+        `http://localhost:3000/api/engagements/${engId}/scopes/${scopeVersion.id}/approve`,
+        { method: 'POST', token: 'token-bob', body: {} }
+      ),
+      { params: Promise.resolve({ id: engId, scopeId: scopeVersion.id }) }
+    );
+    expect(approveRes.status).toBe(200);
+
+    const runRequest = () =>
+      startRun(
+        makeReq(`http://localhost:3000/api/engagements/${engId}/runs`, {
+          method: 'POST',
+          token: 'token-carol',
+          body: { tool: 'port-check', target: '127.0.0.1:9' },
+        }),
+        { params: Promise.resolve({ id: engId }) }
+      );
+
+    // Control: the same run is a 200 while its finish can be audited.
+    const audited = await runRequest();
+    expect(audited.status).toBe(200);
+    expect(
+      ((await audited.json()) as { run: { auditedFinish: boolean } }).run
+        .auditedFinish
+    ).toBe(true);
+
+    // Now make only the run_finished write fail.
+    const rt = getRuntime();
+    const append = rt.audit.append;
+    rt.audit.append = async (event) =>
+      event.type === 'run_finished'
+        ? { ok: false, code: 'STORE_ERROR', message: 'injected failure' }
+        : append.call(rt.audit, event);
+    try {
+      const res = await runRequest();
+      expect(res.status).toBe(500);
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toMatch(/completion could not be audited/);
+    } finally {
+      rt.audit.append = append;
+    }
   });
 
   it('returns 401 on malformed or duplicate session cookies and revokes sessions on DELETE', async () => {
