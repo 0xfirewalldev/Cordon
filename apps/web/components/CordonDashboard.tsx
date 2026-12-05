@@ -184,6 +184,9 @@ function statusBadgeVariant(
   }
 }
 
+const UNAUDITED_RUN_MESSAGE =
+  'Run completed but its completion could not be audited';
+
 function formatRunOutput(outputText: string): string {
   try {
     return JSON.stringify(JSON.parse(outputText), null, 2);
@@ -1226,6 +1229,16 @@ export function CordonDashboard() {
                               <pre className="bg-muted/50 border-border overflow-x-auto rounded-lg border p-3 font-mono text-xs break-all whitespace-pre-wrap">
                                 {formatRunOutput(run.outputText)}
                               </pre>
+                              {run.outputText.includes(
+                                UNAUDITED_RUN_MESSAGE
+                              ) && (
+                                <p className="text-xs text-amber-400">
+                                  Warning: this run finished, but the audit log
+                                  has no record of it completing, so its result
+                                  cannot be proven. The output above is what the
+                                  tool produced; treat the run as unverified.
+                                </p>
+                              )}
                               {run.outputText.includes(
                                 'RESOLVED_IP_OUT_OF_SCOPE'
                               ) && (
