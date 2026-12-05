@@ -7,7 +7,10 @@ import { getTool, type ToolOutput } from '@scope-guard/tools';
 import { authenticateRequest, authorizeEngagement } from '@/lib/auth';
 import { guardStateChangingRequest, handleApiError } from '@/lib/http-guard';
 import { acquireRunSlot } from '@/lib/run-manager';
-import { UNAUDITED_FINISH_MESSAGE } from '@/lib/run-messages';
+import {
+  EXECUTION_FAILED_MESSAGE,
+  UNAUDITED_FINISH_MESSAGE,
+} from '@/lib/run-messages';
 import { getRuntime } from '@/lib/runtime';
 
 /** The tool output as a value, so it can be kept next to the audit error. */
@@ -40,6 +43,7 @@ function storedRunOutcome(res: {
       outputText: JSON.stringify({
         output: storedOutputValue(res.outputText),
         error: UNAUDITED_FINISH_MESSAGE,
+        exitCode: res.runResult.exitCode ?? null,
       }),
     };
   }
@@ -301,7 +305,7 @@ export async function POST(
             exitCode: 1,
             startedAt,
             finishedAt: Date.now(),
-            outputText: JSON.stringify({ error: 'Run execution failed' }),
+            outputText: JSON.stringify({ error: EXECUTION_FAILED_MESSAGE }),
           });
         });
 
