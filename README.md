@@ -1,6 +1,7 @@
 # Cordon
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-c9f75a?style=flat-square)](LICENSE)
+[![CI](https://github.com/0xfirewalldev/Cordon/actions/workflows/ci.yml/badge.svg)](https://github.com/0xfirewalldev/Cordon/actions/workflows/ci.yml)
 
 **Cordon** is a fail-closed security engagement platform for authorizing, executing, and auditing security tooling against explicit target scopes.
 
@@ -9,6 +10,10 @@ It is designed around a single core guarantee: **no security tool can connect to
 ![Cordon web dashboard](docs/screenshots/dashboard.webp)
 
 *Cordon web dashboard: scope version approval for an engagement, audit chain status, and the scope tab.*
+
+![Cordon audit tab](docs/screenshots/audit.webp)
+
+*Audit tab: the egress proxy connection log (one denied request and one allowed request) and the hash-chained audit records.*
 
 ---
 
