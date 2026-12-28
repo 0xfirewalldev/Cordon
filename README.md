@@ -1,5 +1,7 @@
 # Cordon
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-c9f75a?style=flat-square)](LICENSE)
+
 **Cordon** is a fail-closed security engagement platform for authorizing, executing, and auditing security tooling against explicit target scopes.
 
 It is designed around a single core guarantee: **no security tool can connect to an out-of-scope target—even via DNS rebinding, URL parser differentials, unapproved scope changes, or direct socket bypasses—and every decision and connection attempt is recorded in a tamper-evident audit log.**
@@ -210,3 +212,9 @@ To lint or build the Next.js app:
 npm run lint -w apps/web
 npm run build -w apps/web
 ```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE) for details.
